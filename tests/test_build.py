@@ -32,6 +32,7 @@ class BuildPipelineTests(unittest.TestCase):
         workflow = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
         checkout_ref = "ref: ${{ github.event.pull_request.head.sha || github.sha }}"
         self.assertEqual(workflow.count(checkout_ref), 3)
+
     def test_step_ids_are_unique_and_non_empty(self) -> None:
         identifiers = [step["id"] for step in self.steps]
         self.assertEqual(len(identifiers), len(set(identifiers)))
