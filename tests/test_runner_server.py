@@ -76,7 +76,9 @@ class RunnerHttpTests(unittest.TestCase):
 
     def test_security_lab_is_served_over_real_http(self) -> None:
         status, body = self.request("/labs/idor/attempt", {"values": ["1002"]})
-        self.assertEqual(status, 403)
+        self.assertEqual(status, 200)
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["details"]["control_status"], 403)
         self.assertIn("الخادم", body["message"])
 
 
