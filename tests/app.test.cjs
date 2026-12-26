@@ -89,6 +89,7 @@ test('Supabase sync uses an explicit conflict key and does not persist credentia
   for (const [id, value] of Object.entries({ u: 'https://example.supabase.co', k: 'sb_publishable_test', e: 'student@example.com', p: 'not-persisted-password' })) app.document.getElementById(id).value = value;
   await vm.runInContext('doSync()', app.context);
   assert.ok(requests.some(request => request.url.includes('on_conflict=user_id')));
+  assert.ok(requests.some(request => request.url.includes('user_id=eq.user-1')), 'progress reads must be scoped to the authenticated user');
   assert.equal(app.document.getElementById('out').textContent, 'تم دمج التقدم المحلي مع تقدم الحساب ومزامنته.');
   assert.equal(app.document.getElementById('p').value, '');
   assert.equal(app.localStorage.nyxs.includes('student@example.com'), false);
