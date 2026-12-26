@@ -76,7 +76,7 @@ class DockerSandbox:
             "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
             "--user=10001:10001",
             "--ulimit", "nofile=64:64", "--ulimit", "nproc=32:32",
-            "--tmpfs", "/tmp:rw,nosuid,nodev,size=16m,uid=10001,gid=10001",
+            "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=16m,uid=10001,gid=10001",
             "--mount", f"type=bind,src={workspace.resolve()},dst=/input,readonly",
             self.image, *self._language_command(language),
         ]
