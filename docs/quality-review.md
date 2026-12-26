@@ -95,3 +95,52 @@ Reviewed the uploaded project archive and the separate `NyxLearn.html` file. The
 - Corrected Linux service examples to account for `ssh.service` versus `sshd.service`; package examples now show read-only update queries for Debian/Ubuntu, Fedora, and Arch instead of running an Ubuntu-only command in a cross-distro lesson.
 - Corrected a misplaced Bash conditional explanation in the loops lesson.
 - Added automated Python tests that compile and execute the revised HTTP, SQLite, and map examples, including repeat-run and boundary checks.
+
+
+## Local execution and defensive labs — current implementation (December 26, 2026)
+
+### Code runner
+
+- Added a companion HTTP service in \`runner/server.py\`, bound to loopback by default and protected by a randomly generated session token.
+- Added Docker execution for Python, JavaScript, and C. Every execution launches a new container; code is not passed to host \`eval\` or executed by the web page.
+- Container settings include disabled networking, 128 MB memory, 0.5 CPU, 32-process limit, read-only root filesystem, read-only source mount, non-root UID, dropped capabilities, and no-new-privileges.
+- Input is capped at 32 KB, execution at 7 seconds, output at 20 KB, and concurrent executions at two.
+- Docker integration tests cover all three languages and a network-block check. Unit tests cover supported-language validation, blank/oversize code rejection, and security flags.
+
+### Twelve defensive API labs
+
+- Replaced the browser-side regular-expression callbacks with HTTP calls to the local companion service.
+- The API invokes Python handlers backed by a temporary SQLite database containing synthetic invoice/product data.
+- Defensive exercises validate CSRF/Origin, exact CORS allowlists, mass-assignment allowlists, record ownership, parameterized SQL search, safe comment display, fixture-only file access, allowlisted SSRF fixture handling, signed JWT verification, business rules, concurrent single-claim semantics, and report persistence.
+- The SSRF exercise does not make any network connection; it returns one local fixture for an exact pre-approved URL and rejects all other destinations.
+- No lab scans or contacts public hosts or other users' devices.
+
+### Updated curriculum score — 75/100 (provisional pending the new CI run)
+
+| Criterion | Score | Rationale |
+|---|---:|---|
+| Factual accuracy | 22/25 | Corrected executable Python examples and cross-distribution Linux commands; new server handlers and lab behavior have unit/integration coverage. Independent expert review of every lesson paragraph remains outstanding. |
+| Learning progression | 13/15 | CSS fills the former web-styling gap; 9 checkpoints provide review points. Course depth and difficulty are still uneven. |
+| Depth and coverage | 12/20 | 104 source lessons across the 8 structured courses and 4 Python parts; broad foundations but many lessons remain introductions, not advanced tracks. |
+| Practical work | 12/15 | 255 task prompts, code samples in all 104 source lessons, three-language Docker runner, and 12 real local API/SQLite defensive labs. Learner tasks are still self-attested, not uploaded and graded. |
+| Assessment quality | 9/15 | 194 quiz questions, 27 scenario questions, balanced answer positions, and per-question feedback. No full project rubric, adaptive assessment, or substantial auto-graded task suite yet. |
+| Field readiness | 7/10 | Local service, real container execution, and defensive API handlers improve hands-on practice. This is not a public bug-bounty target or professional multi-tenant lab; separate-device testing remains necessary. |
+| **Total** | **75/100** | **+14 points versus the previous 61/100 review.** |
+
+### Measured content inventory
+
+- 132 generated learning steps.
+- 194 quiz questions: 160 source-lesson questions, 27 checkpoint questions, and 7 questions in short units/readiness gates.
+- 104 source lessons: 9 JavaScript, 8 HTML, 9 Bash, 10 C, 10 Linux, 12 application-security, 10 security-tools, 8 CSS, and 28 Python.
+- 255 task prompts (about 2.45 per source lesson).
+- 104/104 source lessons include a code or command sample.
+- 12 local defensive API labs.
+
+### Remaining limitations and verification
+
+- The Docker integration job must pass before claiming verified real execution across the three languages.
+- The runner requires a local Docker engine and a separate running companion process; the Windows/Android UI does not automatically start it.
+- Android uses a computer-hosted service over a trusted local network; HTTP cleartext restrictions can vary by device build, and no physical Android device has been tested here.
+- Docker is not a hardened public multi-tenant boundary. Do not expose the service to the public Internet.
+- Task checkboxes remain self-attested. No learner source submission is compiled and graded as part of each curriculum task.
+- The labs are defensive implementations over synthetic records, not intentionally vulnerable public-facing applications. Their scope is intentionally local and defensive.
