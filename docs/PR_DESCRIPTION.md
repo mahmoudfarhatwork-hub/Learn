@@ -41,3 +41,13 @@ All current security labs are browser-only simulations. This PR does not add a r
 - Updated regression tests for the 123-step / 183-question inventory and the new assessment/feedback behavior.
 
 The checkpoints remain multiple-choice assessments. They do not execute learner code, and the manual task checkboxes are not independently graded.
+
+
+## Curriculum improvement — phase 2: CSS
+
+- Added eight structured CSS lessons covering selectors/cascade, box model, display/position, units/variables/typography, Flexbox, Grid, responsive design, and accessibility.
+- Added eight code examples, hands-on tasks per lesson, and a three-question CSS scenario checkpoint.
+- Target curriculum inventory is now 132 generated steps and 194 questions, with 9 scenario checkpoints and the existing 12 browser-only security simulations unchanged.
+- Added tests for CSS lesson ordering, question counts, code/task coverage, and the updated app inventory.
+
+The course examples are instructional snippets, not a live CSS grading engine; learner tasks remain self-attested.

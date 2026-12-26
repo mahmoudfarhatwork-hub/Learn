@@ -16,20 +16,20 @@ class BuildPipelineTests(unittest.TestCase):
         cls.steps = build.build_steps()
 
     def test_expected_curriculum_inventory(self) -> None:
-        self.assertEqual(len(self.steps), 123)
+        self.assertEqual(len(self.steps), 132)
         self.assertEqual(sum("lab" in step for step in self.steps), 12)
-        self.assertEqual(sum(len(step.get("quiz", [])) for step in self.steps), 183)
+        self.assertEqual(sum(len(step.get("quiz", [])) for step in self.steps), 194)
 
 
     def test_eight_track_assessments_add_twenty_four_scenario_questions(self) -> None:
         expected = {
-            "assessment_linux", "assessment_bash", "assessment_html",
+            "assessment_linux", "assessment_bash", "assessment_html", "assessment_css",
             "assessment_javascript", "assessment_python", "assessment_c",
             "assessment_tools", "assessment_vulnerabilities",
         }
         assessments = [step for step in self.steps if step["id"] in expected]
         self.assertEqual({step["id"] for step in assessments}, expected)
-        self.assertEqual(sum(len(step["quiz"]) for step in assessments), 24)
+        self.assertEqual(sum(len(step["quiz"]) for step in assessments), 27)
         self.assertTrue(all(len(step["quiz"]) == 3 and step["tasks"] for step in assessments))
 
     def test_correct_answer_positions_are_balanced_by_option_count(self) -> None:
@@ -43,6 +43,12 @@ class BuildPipelineTests(unittest.TestCase):
         for option_count, counts in positions.items():
             position_counts = [counts.get(index, 0) for index in range(option_count)]
             self.assertLessEqual(max(position_counts) - min(position_counts), 1)
+
+    def test_css_course_contains_eight_ordered_lessons(self) -> None:
+        css_steps = [step for step in self.steps if step["track"] == "CSS"]
+        self.assertEqual([step["id"] for step in css_steps], [f"CSS{number}" for number in range(8)])
+        self.assertEqual(sum(len(step["quiz"]) for step in css_steps), 8)
+        self.assertTrue(all(step["code"] and len(step["tasks"]) >= 3 for step in css_steps))
 
     def test_python_course_parts_are_loaded_in_order(self) -> None:
         python_steps = [

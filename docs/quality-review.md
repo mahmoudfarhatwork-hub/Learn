@@ -69,3 +69,18 @@ Reviewed the uploaded project archive and the separate `NyxLearn.html` file. The
 - Existing task checkboxes are still learner-confirmed; the application does not collect or grade submitted files or code.
 - The HTML/CSS track still needs a complete CSS and responsive-layout curriculum. Linux, C, Bash, JavaScript, and security-tool tracks still need deeper projects and practice.
 - The 12 security activities remain browser-only simulations, not real vulnerable applications or scanners.
+
+
+## Curriculum improvement — phase 2: CSS
+
+- Added a complete eight-lesson CSS foundation: selectors and cascade; box model; display/position/overflow; units, variables and typography; Flexbox; Grid; responsive/mobile-first design; and accessibility, focus, reduced motion, and print styles.
+- Added executable CSS snippets and at least three hands-on learner tasks per lesson.
+- Added a three-question scenario assessment for CSS.
+- Updated the generated curriculum target to **132 learning steps and 194 quiz questions**, including 9 track checkpoints and 27 scenario questions. The 12 browser-only security simulations remain unchanged.
+- Added regression coverage for CSS lesson IDs, count, code samples, task coverage, assessment count, and app inventory.
+
+### Remaining curriculum work
+
+- CSS is now introduced, but the wider HTML/CSS path still needs a project that integrates forms, semantics, responsive layout, and accessibility.
+- Existing task checkboxes remain self-attested; the platform does not execute submitted CSS or grade a project artifact.
+- Deeper projects are still needed for Linux, C, Bash, JavaScript, Python, and security tools.

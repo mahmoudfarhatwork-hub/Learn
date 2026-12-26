@@ -29,9 +29,9 @@ function createApp(fetchImpl = async () => { throw new Error('Unexpected network
 
 function plain(value) { return JSON.parse(JSON.stringify(value)); }
 
-test('the application loads all 115 steps and 12 isolated lab simulations', () => {
+test('the application loads all 132 steps and 12 isolated lab simulations', () => {
   const app = createApp();
-  assert.equal(vm.runInContext('STEPS.length', app.context), 123);
+  assert.equal(vm.runInContext('STEPS.length', app.context), 132);
   assert.equal(vm.runInContext('Object.keys(LABS).length', app.context), 12);
   assert.equal(vm.runInContext('first()', app.context), 0);
 });
@@ -83,7 +83,7 @@ test('malformed JSON is handled by the mass-assignment lab without throwing', ()
 test('completing all saved steps displays a completion screen', () => {
   const app = createApp();
   vm.runInContext('done = Object.fromEntries(STEPS.map(step => [step.id, 1])); cur = first(); show();', app.context);
-  assert.equal(vm.runInContext('cur', app.context), 123);
+  assert.equal(vm.runInContext('cur', app.context), 132);
   assert.match(app.document.getElementById('v').innerHTML, /أكملت المسار بالكامل/);
 });
 
