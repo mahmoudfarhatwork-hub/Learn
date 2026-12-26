@@ -61,3 +61,17 @@ The course examples are instructional snippets, not a live CSS grading engine; l
 - Added map coordinate range/dimension validation and tests for edge points and invalid inputs.
 - Corrected Linux service/package examples for cross-distribution differences and fixed the Bash loops lesson explanation.
 - Added Python regression tests that execute the revised examples.
+
+
+## Local code runner and server-backed defensive labs
+
+- Added \`runner/server.py\`, a token-protected local HTTP service bound to loopback by default.
+- Added Docker-backed Python, JavaScript, and C execution with network disabled, non-root identity, read-only source/root filesystem, dropped capabilities, no-new-privileges, CPU/memory/process/time/input/output limits, and bounded concurrency.
+- Replaced 12 browser-side regex lab callbacks with API calls to Python handlers and SQLite over synthetic data.
+- Defensive checks cover CSRF/Origin, CORS, mass assignment, record ownership, parameterized SQL, safe text handling, fixture-only file access, SSRF allowlisting without outbound requests, JWT signature validation, business rules, concurrent claims, and report persistence.
+- Added unit, HTTP, and opt-in Docker integration tests.
+- Added a CI job to build the sandbox image and run real Python/JavaScript/C container tests.
+
+## Updated quality review
+
+The provisional curriculum/platform review is **75/100**, up from 61/100. The detailed rubric, measured inventory, and limitations are in \`docs/quality-review.md\`. This score remains provisional until the new Docker integration CI job completes.
