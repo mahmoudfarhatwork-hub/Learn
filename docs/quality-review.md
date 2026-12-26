@@ -24,7 +24,7 @@ Reviewed the uploaded project archive and the separate `NyxLearn.html` file. The
 
 ## Defects found during the PR re-review
 
-1. **GitHub Actions checkout:** the failed run attempted to fetch the PR's synthetic merge SHA, which GitHub could not resolve from the remote. The three jobs now check out the PR source branch (`github.head_ref`) or the pushed branch (`github.ref_name`), and select the PR head repository when the PR comes from a fork. This avoids the unavailable synthetic merge reference and avoids treating the connector's 64-character fingerprint as a Git branch or Git SHA.
+1. **GitHub Actions checkout:** the failed run attempted to fetch the PR's synthetic merge SHA, which GitHub could not resolve from the remote. The three jobs now initialize the checkout directory with Git's native SHA-256 object format before fetching the PR source branch or pushed branch. The original failure was caused by the server repository using SHA-256 object IDs while the default `actions/checkout` initialization used SHA-1; passing a 64-character SHA or merely changing the ref name could not fix that algorithm mismatch.
 2. **Python curriculum build:** the builder referenced a non-existent `Python_Interactive_Course.html`, while the repository contains `Part01` through `Part04`. The build now loads all four parts in numeric order and rejects missing parts or non-contiguous lesson IDs.
 3. **Supabase progress isolation:** progress reads now include an explicit authenticated-user filter as defense in depth, while retaining the RLS policies as the security boundary.
 
