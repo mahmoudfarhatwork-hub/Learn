@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -98,33 +99,83 @@ class DockerSandbox:
         with tempfile.TemporaryDirectory(prefix="nyxlearn-code-") as directory:
             workspace = Path(directory)
             filename = {"python": "main.py", "javascript": "main.js", "c": "main.c"}[language]
-            (workspace / filename).write_bytes(encoded)
+            source_file = workspace / filename
+            source_file.write_bytes(encoded)
+            # Docker runs as UID 10001. Make the bind-mounted input readable to that UID.
+            os.chmod(workspace, 0o755)
+            os.chmod(source_file, 0o444)
             try:
-                result = subprocess.run(
+                process = subprocess.Popen(
                     self._docker_args(language, workspace, name),
-                    capture_output=True, text=True, encoding="utf-8",
-                    errors="replace", timeout=RUN_TIMEOUT_SECONDS, check=False,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
                 )
-            except subprocess.TimeoutExpired:
-                try:
-                    subprocess.run(["docker", "kill", name], capture_output=True,
-                                   timeout=2, check=False)
-                except (OSError, subprocess.TimeoutExpired):
-                    pass
-                return {
-                    "ok": False, "timed_out": True, "exit_code": None,
-                    "stdout": "",
-                    "stderr": f"تجاوز التنفيذ حد {RUN_TIMEOUT_SECONDS} ثوانٍ وتم إيقاف الحاوية.",
-                    "duration_ms": int((time.monotonic() - started) * 1000),
-                }
             except OSError as exc:
                 raise SandboxError(f"تعذر تشغيل Docker: {exc}") from exc
 
+            stdout_buffer = bytearray()
+            stderr_buffer = bytearray()
+
+            def drain(stream, buffer: bytearray) -> None:
+                if stream is None:
+                    return
+                while True:
+                    chunk = stream.read(4096)
+                    if not chunk:
+                        break
+                    remaining = MAX_OUTPUT_CHARS - len(buffer)
+                    if remaining > 0:
+                        buffer.extend(chunk[:remaining])
+
+            stdout_thread = threading.Thread(
+                target=drain, args=(process.stdout, stdout_buffer), daemon=True
+            )
+            stderr_thread = threading.Thread(
+                target=drain, args=(process.stderr, stderr_buffer), daemon=True
+            )
+            stdout_thread.start()
+            stderr_thread.start()
+
+            timed_out = False
+            try:
+                process.wait(timeout=RUN_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                try:
+                    subprocess.run(
+                        ["docker", "kill", name], capture_output=True, timeout=2, check=False
+                    )
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=2)
+            finally:
+                stdout_thread.join(timeout=2)
+                stderr_thread.join(timeout=2)
+                if process.stdout:
+                    process.stdout.close()
+                if process.stderr:
+                    process.stderr.close()
+
+            stdout_text = bytes(stdout_buffer).decode("utf-8", errors="replace")
+            stderr_text = bytes(stderr_buffer).decode("utf-8", errors="replace")
+            elapsed = int((time.monotonic() - started) * 1000)
+            if timed_out:
+                return {
+                    "ok": False, "timed_out": True, "exit_code": None,
+                    "stdout": stdout_text,
+                    "stderr": stderr_text + f"\\nتجاوز التنفيذ حد {RUN_TIMEOUT_SECONDS} ثوانٍ وتم إيقاف الحاوية.",
+                    "duration_ms": elapsed,
+                }
+
         return {
-            "ok": result.returncode == 0,
+            "ok": process.returncode == 0,
             "timed_out": False,
-            "exit_code": result.returncode,
-            "stdout": result.stdout[-MAX_OUTPUT_CHARS:],
-            "stderr": result.stderr[-MAX_OUTPUT_CHARS:],
+            "exit_code": process.returncode,
+            "stdout": stdout_text,
+            "stderr": stderr_text,
             "duration_ms": int((time.monotonic() - started) * 1000),
         }
