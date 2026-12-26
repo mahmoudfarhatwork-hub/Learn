@@ -1,0 +1,68 @@
+<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>مسار Nyx</title>
+<style>
+:root{--bg:#eef2f1;--fg:#14252b;--card:#fff;--ac:#0b6e69;--line:#c9d6d4;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1d22;--fg:#e3eeec;--card:#172a30;--ac:#4cc4b8;--line:#2c464d;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.8 system-ui,Tahoma,sans-serif}
+main{max-width:46rem;margin:auto;padding:1rem}
+button,input:not([type=checkbox]):not([type=radio]),textarea{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:.4rem .8rem;max-width:100%;min-height:44px;box-sizing:border-box}
+input[type=checkbox],input[type=radio]{width:1.1rem;height:1.1rem;min-height:0;min-width:0;accent-color:var(--ac)}
+label{cursor:pointer}
+button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid var(--ac);outline-offset:2px}
+input:not([type]),textarea{width:100%;direction:ltr}
+button.go{background:var(--ac);color:var(--bg);border-color:var(--ac)}
+pre{direction:ltr;text-align:left;background:var(--card);padding:.8rem;border-inline-start:4px solid var(--ac);overflow:auto;white-space:pre-wrap}
+progress{width:100%;accent-color:var(--ac)}label{display:block;margin:.4rem 0}nav button{margin-inline-end:.3rem}
+</style><main><nav aria-label="التنقل الرئيسي"><button onclick="cur=first();show()">خطوتك الحالية</button><button onclick="list()">المسار</button><button onclick="sync()">المزامنة</button></nav><progress id="pr" aria-label="التقدم في المسار"></progress><div id="v"></div></main>
+<script>
+const STEPS=/*STEPS*/;
+const $=id=>document.getElementById(id),esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let done={};try{done=JSON.parse(localStorage.nyx||'{}')}catch(e){}
+const save=()=>{try{localStorage.nyx=JSON.stringify(done)}catch(e){}};
+const first=()=>STEPS.findIndex(s=>!done[s.id])<0?STEPS.length:STEPS.findIndex(s=>!done[s.id]);
+let cur=first();
+function bar(){$('pr').max=STEPS.length;$('pr').value=STEPS.filter(s=>done[s.id]).length}
+function finish(){done[STEPS[cur].id]=1;save();bar();$('nx').hidden=false}
+function show(){bar();if(cur>=STEPS.length){$('v').innerHTML='<section aria-live="polite"><h2>أكملت المسار بالكامل</h2><p>تم إنهاء كل الخطوات والاختبارات المسجلة على هذا الجهاز.</p><button class="go" onclick="list()">استعراض المسار</button></section>';scrollTo(0,0);return}const s=STEPS[cur];let h=`<small>${esc(s.track)}، خطوة ${cur+1} من ${STEPS.length}</small><h2>${esc(s.title)}</h2><p>${esc(s.goal||'')}</p>`;
+if(s.lab){const L=LABS[s.lab];h+=`<p>${esc(L.brief)}</p><pre>${esc(L.code)}</pre>`+L.f.map((n,i)=>`<label>${esc(n)}<input id="f${i}"></label>`).join('')+`<button class="go" onclick="run()">أرسل الطلب</button> <button onclick="$('hint').hidden=false">تلميح</button><p id="hint" hidden>${esc(L.hint)}</p><pre id="out"></pre><p id="fix" hidden><b>الإصلاح:</b> ${esc(L.fix)}</p>`}
+else{h+=s.body.map(p=>`<p>${esc(p)}</p>`).join('')+(s.code?`<pre>${esc(s.code)}</pre>`:'')+'<h3>المهام (نفّذها ثم علّم)</h3>'+s.tasks.map(t=>`<label><input type="checkbox" class="t"> ${esc(t)}</label>`).join('')+'<h3>الاختبار</h3>'+s.quiz.map((q,i)=>`<p>${esc(q[0])}</p>`+q[1].map((o,j)=>`<label><input type="radio" name="q${i}" value="${j}"> ${esc(o)}</label>`).join('')).join('')+'<button class="go" onclick="check()">سلّم</button><p id="out"></p>'}
+h+=`<button id="nx" class="go" ${done[s.id]?'':'hidden'} onclick="cur=Math.min(cur+1,STEPS.length);show()">الخطوة التالية</button>`;$('v').innerHTML=h;scrollTo(0,0)}
+function check(){const s=STEPS[cur];const t=[...document.querySelectorAll('.t')].every(c=>c.checked);const ok=s.quiz.every((q,i)=>document.querySelector(`[name=q${i}]:checked`)?.value==q[2]);
+$('out').textContent=!t?'علّم كل المهام أولًا.':ok?'صحيح. '+s.quiz.map(q=>q[3]).join(' '):'فيه إجابة غلط أو ناقصة. راجع الشرح.';if(t&&ok)finish()}
+function run(){const L=LABS[STEPS[cur].lab];const [out,ok]=L.run(L.f.map((_,i)=>$('f'+i).value.trim()));$('out').textContent=out+(ok?'\n\nاتحل اللاب.':'');if(ok){$('fix').hidden=false;finish()}}
+function list(){const m=first();$('v').innerHTML=STEPS.map((s,i)=>`<p><button ${i<=m||done[s.id]?'':'disabled'} onclick="cur=${i};show()">${done[s.id]?'✓':i+1} ${esc(s.title)}</button></p>`).join('')}
+const b64=s=>{try{return atob(s.replace(/-/g,'+').replace(/_/g,'/'))}catch(e){return''}};
+const LABS={
+csrf:{brief:'اعمل طلب من موقعك يغير إيميل الضحية.',code:'POST /email\nCookie: session (SameSite=None)\nالخادم لا يطلب CSRF token',f:['method','body'],hint:'نفس شكل الطلب الأصلي، والمتصفح يرسل الكوكي وحده.',fix:'CSRF token وSameSite وفحص Origin.',run:([m,b])=>/^post$/i.test(m)&&/^email=.+@.+/.test(b)?['اتغير إيميل الضحية',1]:['لم يتغير شيء',0]},
+cors:{brief:'الخادم يعكس أي Origin مع credentials. اقرأ بيانات الضحية.',code:'if "trusted.com" in origin: allow(origin, credentials=True)',f:['Origin'],hint:'الفحص يبحث عن النص في أي مكان.',fix:'مطابقة كاملة مع قائمة سماح.',run:([o])=>/^https?:\/\/[^\/]*trusted\.com/.test(o)&&!/^https:\/\/([a-z]+\.)?trusted\.com$/.test(o)?['Access-Control-Allow-Origin: '+o,1]:['لا يوجد تجاوز',0]},
+mass:{brief:'حدّث ملفك وخلّي نفسك admin.',code:'PATCH /api/me\nuser.update(request.json)',f:['JSON body'],hint:'ابعت حقل مش ظاهر في الفورم.',fix:'قائمة سماح للحقول القابلة للتعديل.',run:([b])=>{try{return JSON.parse(b).role==='admin'?['role: admin',1]:['تم التحديث فقط',0]}catch(e){return['JSON غير صالح',0]}}},
+idor:{brief:'أنت المستخدم رقم 1001. اقرأ فاتورة مستخدم تاني.',code:'GET /api/invoice?id=...',f:['id'],hint:'الأرقام متسلسلة.',fix:'تحقق في الخادم إن مالك الفاتورة هو صاحب الجلسة.',run:([i])=>i=='1001'?['فاتورتك أنت',0]:i=='1002'?['200 OK: فاتورة مستخدم آخر',1]:['404',0]},
+sqli:{brief:'ادخل كـ admin من غير كلمة السر.',code:`SELECT * FROM users WHERE user='$u' AND pass='$p'`,f:['user','pass'],hint:'اقفل علامة التنصيص وعلّق الباقي.',fix:'Parameterized queries.',run:([u])=>/^admin'\s*(--|#)/.test(u)?['Welcome admin',1]:['Login failed',0]},
+xss:{brief:'خلّي الصفحة تنفذ alert.',code:'results.innerHTML = "نتائج: " + q',f:['q'],hint:'innerHTML لا يشغّل وسم script، جرّب حدث على صورة.',fix:'textContent بدل innerHTML، ومعه CSP.',run:([q])=>/<(img|svg)[^>]+on(error|load)\s*=\s*["']?alert\(/i.test(q)?['alert ظهر (محاكاة)',1]:['اتعرض كنص أو لم ينفذ',0]},
+path:{brief:'اقرأ /etc/passwd من عارض الملفات.',code:'open("/var/www/files/" + name)',f:['name'],hint:'اطلع لفوق في المجلدات.',fix:'حل المسار الكامل وتأكد إنه داخل المجلد المسموح.',run:([n])=>/^(\.\.\/){3,}etc\/passwd$/.test(n)?['root:x:0:0:root (بيانات وهمية)',1]:['File not found',0]},
+ssrf:{brief:'الخادم بيجيب أي رابط. وصّله للوحة الداخلية على المنفذ 8080.',code:'fetch(req.query.url)',f:['url'],hint:'من وجهة نظر الخادم، هو نفسه localhost.',fix:'قائمة سماح للوجهات ومنع العناوين الداخلية بعد حل DNS.',run:([u])=>/^http:\/\/(127\.0\.0\.1|localhost):8080/.test(u)?['Internal admin panel',1]:['صفحة عادية أو خطأ',0]},
+jwt:{brief:'الخادم بيقبل alg=none. ابعت توكن فيه role=admin.',code:'header.payload.signature\neyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoidXNlciJ9.sig',f:['token'],hint:'Base64 لكل جزء، alg قيمته none والتوقيع فاضي بعد آخر نقطة. استخدم btoa في Console.',fix:'حدد الخوارزمية المسموحة في الخادم وارفض none.',run:([t])=>{const p=t.split('.');return /"alg"\s*:\s*"none"/i.test(b64(p[0]||''))&&/"role"\s*:\s*"admin"/.test(b64(p[1]||''))&&p[2]===''?['200 admin',1]:['401',0]}},
+logic:{brief:'رصيدك 10 وسعر المنتج 100. اشتريه.',code:'total = price * qty\nif balance >= total: balance -= total',f:['qty للمنتج','qty لمنتج ثان سعره 90'],hint:'هل الكمية السالبة ممنوعة؟ السلة تحتوي الاثنين.',fix:'تحقق خادمي إن كل كمية عدد صحيح موجب.',run:([a,b])=>{const t=100*a+90*b;return +a>0&&Number.isInteger(+a)&&Number.isInteger(+b)&&t<=10?['تم الشراء، الإجمالي '+t,1]:['مرفوض، الإجمالي '+t,0]}},
+race:{brief:'كوبون يستخدم مرة واحدة. استخدمه أكتر من مرة.',code:'if not used:\n    add_credit()   # يأخذ 200ms\n    used = True',f:['عدد الطلبات المتزامنة','التأخير بينها ms'],hint:'الطلبات لازم تسبق السطر الأخير.',fix:'تحديث ذري أو قيد فريد داخل transaction.',run:([n,d])=>+n>1&&d!==''&&+d>=0&&+d*(+n-1)<200?['اتضاف الرصيد '+n+' مرات',1]:['اتضاف مرة واحدة',0]},
+report:{brief:'اكتب تقرير IDOR اللي حليته.',code:'العنوان / الخطوات / الأثر / الإصلاح',f:['العنوان','الخطوات','الأثر','الإصلاح'],hint:'كل خانة جملة مفيدة على الأقل.',fix:'راجع تقارير منشورة وقارن.',run:v=>v.every(x=>x.length>=20)?['التقرير مكتمل الشكل. الجودة قيّمها بنفسك.',1]:['فيه خانة قصيرة',0]}};
+function sync(){let c={};try{c=JSON.parse(localStorage.nyxs||'{}')}catch(e){}c.u=c.u||'https://ofwtqitboxhfqblntkkd.supabase.co';c.k=c.k||'sb_publishable_Cy6FkFdIkg7s6KcdpbB_HQ_dD9oGJ2a';
+$('v').innerHTML='<h2>مزامنة Supabase (اختيارية)</h2><p role="note">مفتاح publishable/anon مخصص للواجهة وليس سرًا. لا تضع service_role هنا، ويجب تفعيل RLS وسياسات ملكية المستخدم في قاعدة البيانات.</p>'+[['u','Project URL'],['k','مفتاح publishable/anon'],['e','البريد الإلكتروني'],['p','كلمة المرور']].map(([i,n])=>`<label>${n}<input id="${i}" ${i=='p'?'type="password" autocomplete="current-password"':i=='e'?'autocomplete="username"':''} value="${i=='u'||i=='k'?esc(c[i]||''):''}"></label>`).join('')+'<button class="go" onclick="doSync()">ادمج وزامن</button><p id="out" role="status" aria-live="polite"></p>'}
+async function doSync(){const [u,k,e,p]=['u','k','e','p'].map(i=>$(i).value.trim());const out=$('out');
+if(!u||!k||!e||!p){out.textContent='أكمل عنوان المشروع والمفتاح والبريد وكلمة المرور.';return}
+try{const endpoint=new URL(u);if(!['https:','http:'].includes(endpoint.protocol)){throw Error('عنوان المشروع يجب أن يستخدم HTTPS أو عنوان تطوير محلي HTTP.')}if(endpoint.protocol==='http:'&&!['localhost','127.0.0.1'].includes(endpoint.hostname)){throw Error('استخدم HTTPS للمشروعات البعيدة.')}
+const j=async(path,options)=>{const response=await fetch(u.replace(/\/$/, '')+path,options);const raw=await response.text();let data=null;try{data=raw?JSON.parse(raw):null}catch(e){throw Error('استجابة غير صالحة من الخادم.')};if(!response.ok){const message=data?.msg||data?.message||data?.error_description||`HTTP ${response.status}`;throw Error(message)}return data};
+out.textContent='جارٍ تسجيل الدخول وقراءة التقدم...';
+const auth=await j('/auth/v1/token?grant_type=password',{method:'POST',headers:{apikey:k,'Content-Type':'application/json'},body:JSON.stringify({email:e,password:p})});
+if(!auth?.access_token||!auth?.user?.id)throw Error('لم يُرجع تسجيل الدخول جلسة صالحة.');
+const headers={apikey:k,Authorization:'Bearer '+auth.access_token,'Content-Type':'application/json',Prefer:'resolution=merge-duplicates,return=minimal'};
+const rows=await j('/rest/v1/progress?select=done&limit=1',{headers});
+if(!Array.isArray(rows))throw Error('صيغة تقدم الحساب غير متوقعة.');
+if(rows[0]?.done&&typeof rows[0].done==='object'&&!Array.isArray(rows[0].done))Object.assign(done,rows[0].done);
+save();
+await j('/rest/v1/progress?on_conflict=user_id',{method:'POST',headers,body:JSON.stringify({user_id:auth.user.id,done})});
+try{localStorage.nyxs=JSON.stringify({u,k})}catch(e){}
+bar();out.textContent='تم دمج التقدم المحلي مع تقدم الحساب ومزامنته.';
+}catch(error){out.textContent='تعذرت المزامنة: '+error.message}
+finally{$('p').value=''}
+}
+show();
+</script></html>

@@ -1,0 +1,75 @@
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+import build  # noqa: E402
+
+
+class BuildPipelineTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.steps = build.build_steps()
+
+    def test_expected_curriculum_inventory(self) -> None:
+        self.assertEqual(len(self.steps), 115)
+        self.assertEqual(sum("lab" in step for step in self.steps), 12)
+        self.assertEqual(sum(len(step.get("quiz", [])) for step in self.steps), 159)
+
+    def test_step_ids_are_unique_and_non_empty(self) -> None:
+        identifiers = [step["id"] for step in self.steps]
+        self.assertEqual(len(identifiers), len(set(identifiers)))
+        self.assertTrue(all(identifier.strip() for identifier in identifiers))
+
+    def test_every_lab_has_a_known_simulator(self) -> None:
+        lab_ids = {step["lab"] for step in self.steps if "lab" in step}
+        self.assertEqual(lab_ids, build.LAB_IDS)
+
+    def test_every_quiz_answer_is_in_range(self) -> None:
+        for step in self.steps:
+            for question in step.get("quiz", []):
+                prompt, options, answer, explanation = question
+                self.assertTrue(prompt.strip())
+                self.assertGreaterEqual(len(options), 2)
+                self.assertGreaterEqual(answer, 0)
+                self.assertLess(answer, len(options))
+                self.assertTrue(explanation.strip())
+
+    def test_rendered_html_is_reproducible_and_complete(self) -> None:
+        rendered = build.render_html(self.steps)
+        self.assertEqual(rendered, build.render_html(self.steps))
+        self.assertIn("const STEPS=", rendered)
+        self.assertNotIn("/*STEPS*/", rendered)
+        self.assertTrue(rendered.rstrip().endswith("</html>"))
+
+    def test_validator_rejects_duplicate_ids(self) -> None:
+        duplicate = [dict(self.steps[0]), dict(self.steps[0])]
+        with self.assertRaisesRegex(ValueError, "duplicate id"):
+            build.validate_steps(duplicate)
+
+    def test_validator_rejects_invalid_quiz_answer(self) -> None:
+        invalid = [dict(self.steps[0])]
+        invalid[0]["quiz"] = [["Question", ["A", "B"], 2, "Explanation"]]
+        with self.assertRaisesRegex(ValueError, "invalid answer index"):
+            build.validate_steps(invalid)
+
+    def test_supabase_schema_enforces_per_user_row_access(self) -> None:
+        schema = (ROOT / "supabase" / "schema.sql").read_text(encoding="utf-8")
+        self.assertIn("enable row level security", schema.lower())
+        self.assertIn("auth.uid() = user_id", schema)
+        self.assertIn("revoke all on table public.progress from anon, authenticated", schema.lower())
+        self.assertNotIn("grant delete", schema.lower())
+
+    def test_electron_window_disables_node_integration(self) -> None:
+        main_process = (ROOT / "main.js").read_text(encoding="utf-8")
+        self.assertIn("nodeIntegration: false", main_process)
+        self.assertIn("contextIsolation: true", main_process)
+        self.assertIn("sandbox: true", main_process)
+
+
+if __name__ == "__main__":
+    unittest.main()

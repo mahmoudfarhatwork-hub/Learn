@@ -1,0 +1,29 @@
+{
+  "name": "nyx-learn",
+  "version": "1.0.1",
+  "private": true,
+  "description": "Arabic-first interactive learning paths and browser-based security labs",
+  "author": "Nyx",
+  "main": "main.js",
+  "scripts": {
+    "build:web": "python src/build.py",
+    "test:python": "python -m unittest discover -s tests -v",
+    "test:node": "node --check main.js && node --test tests/*.test.cjs",
+    "test": "npm run build:web && npm run test:python && npm run test:node",
+    "win": "npm run build:web && electron-builder --win portable --publish never"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^6.0.0",
+    "@capacitor/cli": "^6.0.0",
+    "@capacitor/core": "^6.0.0",
+    "electron": "^33.0.0",
+    "electron-builder": "^25.0.0"
+  },
+  "build": {
+    "appId": "com.nyx.learn",
+    "productName": "NyxLearn",
+    "files": ["main.js", "web/**", "capacitor.config.json"],
+    "asar": true,
+    "win": {"target": ["portable"]}
+  }
+}
