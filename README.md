@@ -58,6 +58,10 @@ npm run win
 
 يتولى GitHub Actions إنشاء مشروع Capacitor ثم بناء APK تجريبي. هذا ليس إصدارًا موقعًا للنشر على متجر التطبيقات.
 
+## خطة تشغيل Windows دون اعتماديات خارجية
+
+خطة التصميم ومراحل التنفيذ واختبارات الأمان والتثبيت موجودة في [`docs/windows-self-contained-runtime-plan.md`](docs/windows-self-contained-runtime-plan.md). هذه خطة معتمدة للمراجعة وليست إعلانًا عن اكتمال التنفيذ؛ لا يزال Runner الحالي يعتمد على Docker وPython حتى اجتياز بوابات التحقق المذكورة.
+
 ## تشغيل الكود والمعامل المحلية
 
 ### Windows
