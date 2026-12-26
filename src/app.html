@@ -54,7 +54,7 @@ out.textContent='جارٍ تسجيل الدخول وقراءة التقدم...';
 const auth=await j('/auth/v1/token?grant_type=password',{method:'POST',headers:{apikey:k,'Content-Type':'application/json'},body:JSON.stringify({email:e,password:p})});
 if(!auth?.access_token||!auth?.user?.id)throw Error('لم يُرجع تسجيل الدخول جلسة صالحة.');
 const headers={apikey:k,Authorization:'Bearer '+auth.access_token,'Content-Type':'application/json',Prefer:'resolution=merge-duplicates,return=minimal'};
-const rows=await j('/rest/v1/progress?select=done&limit=1',{headers});
+const rows=await j('/rest/v1/progress?select=done&user_id=eq.'+encodeURIComponent(auth.user.id)+'&limit=1',{headers});
 if(!Array.isArray(rows))throw Error('صيغة تقدم الحساب غير متوقعة.');
 if(rows[0]?.done&&typeof rows[0].done==='object'&&!Array.isArray(rows[0].done))Object.assign(done,rows[0].done);
 save();
