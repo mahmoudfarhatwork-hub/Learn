@@ -9,17 +9,24 @@ Reviewed the uploaded project archive and the separate `NyxLearn.html` file. The
 - 115 generated learning steps across 11 tracks.
 - 159 quiz questions.
 - 12 browser-only lab simulators.
-- 8 authored course source files.
+- 7 course files using the shared `COURSE` structure plus 4 numbered Python course parts (11 source files total).
 
 ## Changes in this PR
 
 - Reworked the build script into testable functions with source validation and clearer errors.
-- Added automated tests for content counts, IDs, quiz-answer bounds, lab references, and output reproducibility.
+- Added a numbered Python-part loader that verifies continuous part numbers and lesson IDs before including all 28 Python lessons.
+- Added automated tests for content counts, IDs, quiz-answer bounds, lab references, output reproducibility, Python-part inclusion, and the PR checkout reference.
 - Added Node-based browser-script smoke tests for loading, HTML escaping, lab simulations, completion state, and Supabase sync request behavior.
 - Fixed the all-steps-completed state so the learner sees a completion screen rather than being stranded on the last step.
 - Improved keyboard focus visibility and minimum control height.
-- Made Supabase upsert conflict handling explicit (`on_conflict=user_id`), validated the URL/auth response, surfaced provider errors, cleared the password field, and stopped persisting the email address.
+- Made Supabase upsert conflict handling explicit (`on_conflict=user_id`), scoped progress reads to the authenticated `user_id` in addition to RLS, validated the URL/auth response, surfaced provider errors, cleared the password field, and stopped persisting the email address.
 - Added project setup, privacy, and release limitations to the README.
+
+## Defects found during the PR re-review
+
+1. **GitHub Actions checkout:** the failed run attempted to fetch the PR's synthetic merge SHA, which GitHub could not resolve from the remote. The three jobs now explicitly check out `pull_request.head.sha`, falling back to `github.sha` for push runs.
+2. **Python curriculum build:** the builder referenced a non-existent `Python_Interactive_Course.html`, while the repository contains `Part01` through `Part04`. The build now loads all four parts in numeric order and rejects missing parts or non-contiguous lesson IDs.
+3. **Supabase progress isolation:** progress reads now include an explicit authenticated-user filter as defense in depth, while retaining the RLS policies as the security boundary.
 
 ## Important product/security boundaries
 
@@ -38,11 +45,10 @@ Reviewed the uploaded project archive and the separate `NyxLearn.html` file. The
 - Review all lesson content for accuracy, duplication, spelling, and progression before calling the curriculum complete.
 - Plan a separately reviewed, isolated execution environment before adding any user-submitted code runner.
 
-## Local verification results
+## Verification status after re-review
 
-- Python suite: 9 tests passed.
-- Node suite: 8 tests passed.
-- `main.js` syntax check: passed.
-- Python source compilation: passed.
-- Live Windows and Android builds and a live Supabase test have not been performed in this environment.
-- CI installs npm dependencies with `npm install` because no package lock is committed.
+- The recorded GitHub Actions run `51950163935` failed during `actions/checkout` before the build or tests began; the log identifies an unavailable synthetic PR merge SHA.
+- Regression tests have been added for the three checkout references, the 28 Python lessons / 84 Python quiz questions, and the authenticated-user progress filter.
+- These new tests and the Windows / Android builds still require a fresh GitHub Actions run. Do not treat the added tests as passed until that run completes.
+- A committed npm lockfile and dependency audit remain outstanding, so CI dependency installation is not yet reproducible.
+- Live Windows and Android launches, multi-account Supabase isolation, and browser compatibility tests remain unverified.
