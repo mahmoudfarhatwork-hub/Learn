@@ -30,7 +30,7 @@ class BuildPipelineTests(unittest.TestCase):
 
     def test_ci_checks_out_the_pull_request_head_commit(self) -> None:
         workflow = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
-        checkout_ref = "ref: ${{ github.event.pull_request.head.sha || github.sha }}"
+        checkout_ref = "ref: ${{ github.head_ref || github.ref_name }}"
         self.assertEqual(workflow.count(checkout_ref), 3)
 
     def test_step_ids_are_unique_and_non_empty(self) -> None:
