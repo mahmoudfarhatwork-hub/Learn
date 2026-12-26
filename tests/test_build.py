@@ -21,7 +21,7 @@ class BuildPipelineTests(unittest.TestCase):
         self.assertEqual(sum(len(step.get("quiz", [])) for step in self.steps), 194)
 
 
-    def test_eight_track_assessments_add_twenty_four_scenario_questions(self) -> None:
+    def test_nine_track_assessments_add_twenty_seven_scenario_questions(self) -> None:
         expected = {
             "assessment_linux", "assessment_bash", "assessment_html", "assessment_css",
             "assessment_javascript", "assessment_python", "assessment_c",
@@ -45,7 +45,10 @@ class BuildPipelineTests(unittest.TestCase):
             self.assertLessEqual(max(position_counts) - min(position_counts), 1)
 
     def test_css_course_contains_eight_ordered_lessons(self) -> None:
-        css_steps = [step for step in self.steps if step["track"] == "CSS"]
+        css_steps = [
+            step for step in self.steps
+            if step["track"] == "CSS" and step["id"].startswith("CSS")
+        ]
         self.assertEqual([step["id"] for step in css_steps], [f"CSS{number}" for number in range(8)])
         self.assertEqual(sum(len(step["quiz"]) for step in css_steps), 8)
         self.assertTrue(all(step["code"] and len(step["tasks"]) >= 3 for step in css_steps))

@@ -51,3 +51,13 @@ The checkpoints remain multiple-choice assessments. They do not execute learner 
 - Added tests for CSS lesson ordering, question counts, code/task coverage, and the updated app inventory.
 
 The course examples are instructional snippets, not a live CSS grading engine; learner tasks remain self-attested.
+
+
+## Curriculum improvement — phase 3: correctness of examples
+
+- Replaced the non-runnable commented HTTP snippet with an executable local HTTP/JSON round trip and timeout cleanup.
+- Made the SQLite insertion example idempotent across repeated runs.
+- Added an executable optional NumPy/Pandas example and validated numeric/missing data handling.
+- Added map coordinate range/dimension validation and tests for edge points and invalid inputs.
+- Corrected Linux service/package examples for cross-distribution differences and fixed the Bash loops lesson explanation.
+- Added Python regression tests that execute the revised examples.

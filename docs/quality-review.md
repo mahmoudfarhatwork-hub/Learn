@@ -84,3 +84,14 @@ Reviewed the uploaded project archive and the separate `NyxLearn.html` file. The
 - CSS is now introduced, but the wider HTML/CSS path still needs a project that integrates forms, semantics, responsive layout, and accessibility.
 - Existing task checkboxes remain self-attested; the platform does not execute submitted CSS or grade a project artifact.
 - Deeper projects are still needed for Linux, C, Bash, JavaScript, Python, and security tools.
+
+
+## Curriculum improvement — phase 3: executable examples and platform accuracy
+
+- Replaced the commented-out Python HTTP sample with a self-contained, runnable loopback HTTP/JSON demonstration using a timeout and guaranteed server shutdown.
+- Made the SQLite example repeat-safe using a UNIQUE constraint and parameterized `INSERT OR IGNORE` in a dedicated demo database.
+- Replaced the commented Pandas outline with an executable optional-dependency example that works from local sample data or `grades.csv`, handles non-numeric/missing values, and computes a mean only when valid values exist.
+- Hardened the map-coordinate function: it validates finite coordinates, non-zero geographic ranges, integer Canvas dimensions, and in-range points. Tests cover corners, center, and invalid inputs.
+- Corrected Linux service examples to account for `ssh.service` versus `sshd.service`; package examples now show read-only update queries for Debian/Ubuntu, Fedora, and Arch instead of running an Ubuntu-only command in a cross-distro lesson.
+- Corrected a misplaced Bash conditional explanation in the loops lesson.
+- Added automated Python tests that compile and execute the revised HTTP, SQLite, and map examples, including repeat-run and boundary checks.
