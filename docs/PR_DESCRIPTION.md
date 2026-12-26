@@ -31,3 +31,13 @@ This change imports the provided NyxLearn source project into the approved repos
 ## Safety boundary
 
 All current security labs are browser-only simulations. This PR does not add a real target scanner or execute learner-supplied code.
+
+
+## Curriculum improvement — phase 1
+
+- Added eight scenario-based track checkpoints and 24 scored questions across Linux, Bash, HTML, JavaScript, Python, C, security tools, and application vulnerabilities.
+- Balanced correct-answer positions deterministically by option count to remove the previous first-choice bias.
+- Added per-question explanations for correct, incorrect, and unanswered quiz responses.
+- Updated regression tests for the 123-step / 183-question inventory and the new assessment/feedback behavior.
+
+The checkpoints remain multiple-choice assessments. They do not execute learner code, and the manual task checkboxes are not independently graded.

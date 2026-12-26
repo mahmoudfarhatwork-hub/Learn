@@ -31,9 +31,27 @@ function plain(value) { return JSON.parse(JSON.stringify(value)); }
 
 test('the application loads all 115 steps and 12 isolated lab simulations', () => {
   const app = createApp();
-  assert.equal(vm.runInContext('STEPS.length', app.context), 115);
+  assert.equal(vm.runInContext('STEPS.length', app.context), 123);
   assert.equal(vm.runInContext('Object.keys(LABS).length', app.context), 12);
   assert.equal(vm.runInContext('first()', app.context), 0);
+});
+
+
+test('scenario checkpoint feedback explains incorrect answers', () => {
+  const app = createApp();
+  vm.runInContext('cur = STEPS.findIndex(step => step.id === "assessment_html")', app.context);
+  const questions = plain(vm.runInContext('STEPS[cur].quiz', app.context));
+  const wrongAnswers = questions.map(question => (question[2] + 1) % question[1].length);
+  app.document.querySelectorAll = (selector) => selector === '.t' ? [{ checked: true }] : [];
+  app.document.querySelector = (selector) => {
+    const match = selector.match(/\[name=q(\d+)\]:checked/);
+    return match ? { value: String(wrongAnswers[Number(match[1])]) } : null;
+  };
+  vm.runInContext('check()', app.context);
+  const feedback = app.document.getElementById('out').textContent;
+  assert.match(feedback, /الإجابة الصحيحة/);
+  assert.match(feedback, /راجع الإجابات التالية/);
+  assert.match(feedback, new RegExp(questions[0][1][questions[0][2]]));
 });
 
 test('HTML output helper escapes user-controlled markup', () => {

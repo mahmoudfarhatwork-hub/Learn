@@ -53,3 +53,19 @@ Reviewed the uploaded project archive and the separate `NyxLearn.html` file. The
 - These new tests and the Windows / Android builds still require a fresh GitHub Actions run. Do not treat the added tests as passed until that run completes.
 - A committed npm lockfile and dependency audit remain outstanding, so CI dependency installation is not yet reproducible.
 - Live Windows and Android launches, multi-account Supabase isolation, and browser compatibility tests remain unverified.
+
+
+## Curriculum improvement — phase 1
+
+- Added eight track-end scenario checkpoints: Linux, Bash, HTML, JavaScript, Python, C, security tools, and application vulnerabilities.
+- Added 24 scored, scenario-based questions. The total generated inventory is now **123 learning steps and 183 quiz questions**, with the 12 existing browser-only simulations unchanged.
+- Correct-answer positions are now deterministically balanced across the available option positions for each question length. This removes the strong first-option answer-position pattern without changing the text of the source question or its correct meaning.
+- The quiz now gives per-question feedback for correct, incorrect, and unanswered items, including the correct option and explanation. Feedback is announced through a polite status region for assistive technology.
+- Regression tests cover the eight checkpoint IDs, the 24-question addition, balanced answer positions, and the learner feedback path.
+
+### Limits that remain
+
+- The new checkpoints are scenario-based multiple-choice assessments, not code execution or independently graded practical work.
+- Existing task checkboxes are still learner-confirmed; the application does not collect or grade submitted files or code.
+- The HTML/CSS track still needs a complete CSS and responsive-layout curriculum. Linux, C, Bash, JavaScript, and security-tool tracks still need deeper projects and practice.
+- The 12 security activities remain browser-only simulations, not real vulnerable applications or scanners.
