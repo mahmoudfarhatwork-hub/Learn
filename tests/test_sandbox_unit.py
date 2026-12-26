@@ -39,6 +39,7 @@ class SandboxGuardTests(unittest.TestCase):
         self.assertIn("--cpus=0.5", joined)
         self.assertIn("--pids-limit=32", joined)
         self.assertIn("--read-only", joined)
+        self.assertIn("rw,exec,nosuid,nodev,size=16m", joined)
         self.assertIn("--cap-drop=ALL", joined)
         self.assertIn("--security-opt=no-new-privileges", joined)
         self.assertIn("dst=/input,readonly", joined)
