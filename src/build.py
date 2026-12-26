@@ -67,6 +67,44 @@ def course(filename: str, track: str) -> list[dict[str, Any]]:
     return result
 
 
+def load_python_course() -> list[dict[str, Any]]:
+    """Load every numbered Python course part in order and validate its IDs."""
+    numbered_parts: list[tuple[int, Path]] = []
+    for path in CONTENT_DIR.glob("Python_Interactive_Course_Part*.html"):
+        suffix = path.stem.rpartition("Part")[2]
+        if not suffix.isdigit():
+            raise ValueError(f"{path.name}: expected a numeric Part suffix")
+        numbered_parts.append((int(suffix), path))
+
+    if not numbered_parts:
+        raise FileNotFoundError(
+            f"No Python course parts were found in {CONTENT_DIR}"
+        )
+
+    numbered_parts.sort(key=lambda item: item[0])
+    lessons: list[dict[str, Any]] = []
+    for expected_part, (actual_part, path) in enumerate(numbered_parts, start=1):
+        if actual_part != expected_part:
+            raise ValueError(
+                f"{path.name}: expected Python course part {expected_part:02d}; "
+                "part numbering must be continuous"
+            )
+
+        part_lessons = load_assignment(path.name, "const lessons =")
+        if not isinstance(part_lessons, list):
+            raise ValueError(f"{path.name}: lessons must be a list")
+        for lesson in part_lessons:
+            if not isinstance(lesson, dict) or type(lesson.get("id")) is not int:
+                raise ValueError(f"{path.name}: every lesson needs an integer id")
+        lessons.extend(part_lessons)
+
+    lesson_ids = [lesson["id"] for lesson in lessons]
+    if lesson_ids != list(range(1, len(lessons) + 1)):
+        raise ValueError("Python lesson IDs must be unique and continuous from 1")
+
+    return lessons
+
+
 def lab(identifier: str, title: str) -> dict[str, Any]:
     return {"id": f"lab_{identifier}", "track": "لاب", "title": title, "lab": identifier}
 
@@ -119,9 +157,7 @@ def build_steps() -> list[dict[str, Any]]:
     ]:
         steps.extend(course(filename, track))
 
-    python_lessons = load_assignment("Python_Interactive_Course.html", "const lessons =")
-    if not isinstance(python_lessons, list):
-        raise ValueError("Python_Interactive_Course.html: lessons must be a list")
+    python_lessons = load_python_course()
     steps.extend(
         {
             "id": f"py{lesson['id']}",
