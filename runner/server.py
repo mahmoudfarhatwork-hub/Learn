@@ -158,7 +158,7 @@ class NyxRequestHandler(BaseHTTPRequestHandler):
         if self.path.startswith("/labs/") and self.path.endswith("/attempt"):
             lab_id = self.path[len("/labs/"):-len("/attempt")].strip("/")
             result = self.server.app.labs.attempt(lab_id, payload.get("values", []))
-            self._send(int(result.get("status", 200)), result)
+            self._send(200, result)
             return
         self._send(404, {"error": "المسار غير موجود."})
 
