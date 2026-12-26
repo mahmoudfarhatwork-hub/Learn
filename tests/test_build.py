@@ -20,6 +20,18 @@ class BuildPipelineTests(unittest.TestCase):
         self.assertEqual(sum("lab" in step for step in self.steps), 12)
         self.assertEqual(sum(len(step.get("quiz", [])) for step in self.steps), 159)
 
+    def test_python_course_parts_are_loaded_in_order(self) -> None:
+        python_steps = [step for step in self.steps if step["track"] == "Python"]
+        self.assertEqual(
+            [step["id"] for step in python_steps],
+            [f"py{number}" for number in range(1, 29)],
+        )
+        self.assertEqual(sum(len(step["quiz"]) for step in python_steps), 84)
+
+    def test_ci_checks_out_the_pull_request_head_commit(self) -> None:
+        workflow = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+        checkout_ref = "ref: ${{ github.event.pull_request.head.sha || github.sha }}"
+        self.assertEqual(workflow.count(checkout_ref), 3)
     def test_step_ids_are_unique_and_non_empty(self) -> None:
         identifiers = [step["id"] for step in self.steps]
         self.assertEqual(len(identifiers), len(set(identifiers)))
