@@ -21,7 +21,7 @@ function createApp(fetchImpl = async () => { throw new Error('Unexpected network
     querySelectorAll() { return []; },
     querySelector() { return null; },
   };
-  const localStorage = { nyx: '{}', nyxs: '' };
+  const localStorage = { nyx: '{}', nyxs: '', nyxrunner: JSON.stringify({ url: 'http://127.0.0.1:8765', token: 'test-token' }) };
   const context = vm.createContext({ document, localStorage, URL, fetch: fetchImpl, scrollTo() {}, console, atob });
   new vm.Script(scriptMatch[1], { filename: 'web/index.html:inline-script' }).runInContext(context);
   return { context, document, elements, localStorage };
@@ -29,7 +29,7 @@ function createApp(fetchImpl = async () => { throw new Error('Unexpected network
 
 function plain(value) { return JSON.parse(JSON.stringify(value)); }
 
-test('the application loads all 132 steps and 12 isolated lab simulations', () => {
+test('the application loads all 132 steps and 12 server-backed defensive labs', () => {
   const app = createApp();
   assert.equal(vm.runInContext('STEPS.length', app.context), 132);
   assert.equal(vm.runInContext('Object.keys(LABS).length', app.context), 12);
@@ -60,17 +60,38 @@ test('HTML output helper escapes user-controlled markup', () => {
   assert.equal(escaped, '&lt;img src=x onerror=&quot;alert(1)&quot;&gt;');
 });
 
-test('business-logic lab demonstrates a negative-quantity validation flaw in simulation only', () => {
-  const app = createApp();
-  const result = plain(vm.runInContext('LABS.logic.run(["1", "-1"])', app.context));
-  assert.equal(result[1], 1);
-  assert.match(result[0], /تم الشراء/);
+test('security lab submissions call the local HTTP API, not a browser regex callback', async () => {
+  const requests = [];
+  const fetchMock = async (url, options = {}) => {
+    requests.push({ url: String(url), options });
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        status: 200,
+        message: 'نجح الاختبار: الخادم منع قراءة سجل لا يملكه الحساب (403).',
+        details: { control_status: 403 },
+      }),
+    };
+  };
+  const app = createApp(fetchMock);
+  vm.runInContext('cur = STEPS.findIndex(step => step.lab === "idor")', app.context);
+  app.document.getElementById('f0').value = '1002';
+  await vm.runInContext('run()', app.context);
+  assert.match(requests[0].url, /\/labs\/idor\/attempt$/);
+  assert.equal(requests[0].options.headers['X-Nyx-Runner-Token'], 'test-token');
+  assert.deepEqual(JSON.parse(requests[0].options.body).values, ['1002']);
+  assert.match(app.document.getElementById('out').textContent, /منع قراءة سجل/);
+  assert.equal(vm.runInContext('typeof LABS.idor.run', app.context), 'undefined');
 });
 
-test('business-logic lab rejects a zero primary quantity', () => {
+test('runner page exposes language selector, code editor, and connection settings', () => {
   const app = createApp();
-  const result = plain(vm.runInContext('LABS.logic.run(["0", "0"])', app.context));
-  assert.equal(result[1], 0);
+  vm.runInContext('runner()', app.context);
+  assert.match(app.document.getElementById('v').innerHTML, /runner-code/);
+  assert.match(app.document.getElementById('v').innerHTML, /runner-token/);
+  assert.match(app.document.getElementById('v').innerHTML, /JavaScript/);
 });
 
 test('malformed JSON is handled by the mass-assignment lab without throwing', () => {
