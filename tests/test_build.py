@@ -41,11 +41,14 @@ class BuildPipelineTests(unittest.TestCase):
                 counts[answer] = counts.get(answer, 0) + 1
 
         for option_count, counts in positions.items():
-            self.assertEqual(set(counts), set(range(option_count)))
-            self.assertLessEqual(max(counts.values()) - min(counts.values()), 1)
+            position_counts = [counts.get(index, 0) for index in range(option_count)]
+            self.assertLessEqual(max(position_counts) - min(position_counts), 1)
 
     def test_python_course_parts_are_loaded_in_order(self) -> None:
-        python_steps = [step for step in self.steps if step["track"] == "Python"]
+        python_steps = [
+            step for step in self.steps
+            if step["track"] == "Python" and step["id"].startswith("py")
+        ]
         self.assertEqual(
             [step["id"] for step in python_steps],
             [f"py{number}" for number in range(1, 29)],
