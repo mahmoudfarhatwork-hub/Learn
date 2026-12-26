@@ -124,7 +124,7 @@ jobs:
           git init --object-format=sha256 .
           git remote add origin "https://${SOURCE_REPOSITORY}.git"
           AUTH_HEADER="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\r\n')"
-          git -c "http.extraheader=AUTHORIZATION: basic ${D}AUTH_HEADER" fetch --no-tags --depth=1 origin "$SOURCE_REF"
+          git -c "http.extraheader=AUTHORIZATION: basic ${AUTH_HEADER}" fetch --no-tags --depth=1 origin "$SOURCE_REF"
           git checkout --detach FETCH_HEAD
       - uses: actions/setup-python@v7
         with:
