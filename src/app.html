@@ -31,13 +31,14 @@ function check(){
  const tasksDone=[...document.querySelectorAll('.t')].every(c=>c.checked);
  if(!tasksDone){$('out').textContent='علّم كل المهام أولًا.';return}
  const feedback=s.quiz.map((q,i)=>{
-  const selected=document.querySelector(\`[name=q\${i}]:checked\`)?.value;
-  if(selected==null)return \`س\${i+1}: لم تختَر إجابة. الإجابة الصحيحة: \${q[1][q[2]]}. \${q[3]}\`;
-  if(Number(selected)===q[2])return \`س\${i+1}: إجابة صحيحة. \${q[3]}\`;
-  return \`س\${i+1}: إجابة غير صحيحة. الإجابة الصحيحة: \${q[1][q[2]]}. \${q[3]}\`;
+  const selected=document.querySelector('[name=q'+i+']:checked')?.value;
+  const prefix='س'+(i+1)+': ';
+  if(selected==null)return prefix+'لم تختَر إجابة. الإجابة الصحيحة: '+q[1][q[2]]+'. '+q[3];
+  if(Number(selected)===q[2])return prefix+'إجابة صحيحة. '+q[3];
+  return prefix+'إجابة غير صحيحة. الإجابة الصحيحة: '+q[1][q[2]]+'. '+q[3];
  });
- const allCorrect=s.quiz.every((q,i)=>Number(document.querySelector(\`[name=q\${i}]:checked\`)?.value)===q[2]);
- $('out').textContent=(allCorrect?'نجحت في التقييم. ':'راجع الإجابات التالية ثم أعد المحاولة. ')+'\\n\\n'+feedback.join('\\n\\n');
+ const allCorrect=s.quiz.every((q,i)=>Number(document.querySelector('[name=q'+i+']:checked')?.value)===q[2]);
+ $('out').textContent=(allCorrect?'نجحت في التقييم. ':'راجع الإجابات التالية ثم أعد المحاولة. ')+'\n\n'+feedback.join('\n\n');
  if(tasksDone&&allCorrect)finish()
 }
 function run(){const L=LABS[STEPS[cur].lab];const [out,ok]=L.run(L.f.map((_,i)=>$('f'+i).value.trim()));$('out').textContent=out+(ok?'\n\nاتحل اللاب.':'');if(ok){$('fix').hidden=false;finish()}}
