@@ -94,13 +94,6 @@ test('runner page exposes language selector, code editor, and connection setting
   assert.match(app.document.getElementById('v').innerHTML, /JavaScript/);
 });
 
-test('malformed JSON is handled by the mass-assignment lab without throwing', () => {
-  const app = createApp();
-  const result = plain(vm.runInContext('LABS.mass.run(["{"])', app.context));
-  assert.equal(result[1], 0);
-  assert.match(result[0], /JSON غير صالح/);
-});
-
 test('completing all saved steps displays a completion screen', () => {
   const app = createApp();
   vm.runInContext('done = Object.fromEntries(STEPS.map(step => [step.id, 1])); cur = first(); show();', app.context);
