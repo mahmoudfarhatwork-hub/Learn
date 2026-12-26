@@ -22,8 +22,20 @@
   "build": {
     "appId": "com.nyx.learn",
     "productName": "NyxLearn",
-    "files": ["main.js", "web/**", "capacitor.config.json"],
+    "files": [
+      "main.js",
+      "web/**",
+      "capacitor.config.json",
+      "runner/**"
+    ],
     "asar": true,
-    "win": {"target": ["portable"]}
+    "win": {
+      "target": [
+        "portable"
+      ]
+    },
+    "asarUnpack": [
+      "runner/**"
+    ]
   }
 }
