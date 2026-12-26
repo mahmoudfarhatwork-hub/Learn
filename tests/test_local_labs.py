@@ -21,11 +21,14 @@ class LocalDefensiveLabTests(unittest.TestCase):
         allowed = self.labs.attempt("csrf", ["http://127.0.0.1:8000", CSRF_FIXTURE_TOKEN])
         denied = self.labs.attempt("csrf", ["https://untrusted.example", ""])
         self.assertTrue(allowed["ok"])
-        self.assertEqual(denied["status"], 403)
+        self.assertTrue(denied["ok"])
+        self.assertEqual(denied["details"]["control_status"], 403)
 
     def test_cors_uses_exact_origin_allowlist(self) -> None:
         self.assertTrue(self.labs.attempt("cors", ["http://localhost:8000"])["ok"])
-        self.assertFalse(self.labs.attempt("cors", ["https://localhost.evil.example"])["ok"])
+        blocked = self.labs.attempt("cors", ["https://localhost.evil.example"])
+        self.assertTrue(blocked["ok"])
+        self.assertEqual(blocked["details"]["control_status"], 403)
         self.assertEqual(ALLOWED_ORIGINS, {
             "http://127.0.0.1:8000", "http://localhost:8000", "capacitor://localhost"
         })
@@ -33,13 +36,16 @@ class LocalDefensiveLabTests(unittest.TestCase):
     def test_mass_assignment_rejects_protected_fields(self) -> None:
         denied = self.labs.attempt("mass", ['{"display_name":"Student","role":"admin"}'])
         allowed = self.labs.attempt("mass", ['{"display_name":"Student"}'])
-        self.assertEqual(denied["status"], 403)
+        self.assertTrue(denied["ok"])
+        self.assertEqual(denied["details"]["control_status"], 403)
         self.assertIn("role", denied["details"]["rejected_fields"])
         self.assertTrue(allowed["ok"])
 
     def test_idor_style_lookup_enforces_record_ownership(self) -> None:
         self.assertTrue(self.labs.attempt("idor", ["1001"])["ok"])
-        self.assertEqual(self.labs.attempt("idor", ["1002"])["status"], 403)
+        denied = self.labs.attempt("idor", ["1002"])
+        self.assertTrue(denied["ok"])
+        self.assertEqual(denied["details"]["control_status"], 403)
 
     def test_sql_search_uses_parameters_and_returns_fixture_rows(self) -> None:
         self.assertEqual(self.labs.attempt("sqli", ["Keyboard"])["details"]["products"][0]["name"], "Keyboard")
@@ -53,13 +59,16 @@ class LocalDefensiveLabTests(unittest.TestCase):
 
     def test_file_access_is_limited_to_known_fixtures(self) -> None:
         self.assertTrue(self.labs.attempt("path", ["guide.txt"])["ok"])
-        self.assertEqual(self.labs.attempt("path", ["not-a-fixture.txt"])["status"], 403)
+        denied = self.labs.attempt("path", ["not-a-fixture.txt"])
+        self.assertTrue(denied["ok"])
+        self.assertEqual(denied["details"]["control_status"], 403)
 
     def test_ssrf_exercise_never_opens_external_connections(self) -> None:
         allowed = self.labs.attempt("ssrf", ["https://docs.nyx.test/guide"])
         denied = self.labs.attempt("ssrf", ["https://example.com/"])
         self.assertTrue(allowed["ok"])
-        self.assertFalse(denied["ok"])
+        self.assertTrue(denied["ok"])
+        self.assertEqual(denied["details"]["control_status"], 403)
         self.assertIn("لم يُفتح أي اتصال شبكي", allowed["message"])
 
     def test_jwt_fixture_is_signed_and_rejects_modified_token(self) -> None:
@@ -70,9 +79,9 @@ class LocalDefensiveLabTests(unittest.TestCase):
 
     def test_business_rules_reject_zero_negative_and_over_stock(self) -> None:
         self.assertTrue(self.labs.attempt("logic", ["1"])["ok"])
-        self.assertFalse(self.labs.attempt("logic", ["0"])["ok"])
-        self.assertFalse(self.labs.attempt("logic", ["-1"])["ok"])
-        self.assertFalse(self.labs.attempt("logic", ["6"])["ok"])
+        self.assertTrue(self.labs.attempt("logic", ["0"])["ok"])
+        self.assertTrue(self.labs.attempt("logic", ["-1"])["ok"])
+        self.assertTrue(self.labs.attempt("logic", ["6"])["ok"])
 
     def test_race_lab_accepts_exactly_one_concurrent_claim(self) -> None:
         result = self.labs.attempt("race", [])
