@@ -83,7 +83,7 @@ test('malformed JSON is handled by the mass-assignment lab without throwing', ()
 test('completing all saved steps displays a completion screen', () => {
   const app = createApp();
   vm.runInContext('done = Object.fromEntries(STEPS.map(step => [step.id, 1])); cur = first(); show();', app.context);
-  assert.equal(vm.runInContext('cur', app.context), 115);
+  assert.equal(vm.runInContext('cur', app.context), 123);
   assert.match(app.document.getElementById('v').innerHTML, /أكملت المسار بالكامل/);
 });
 
