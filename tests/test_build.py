@@ -34,6 +34,10 @@ class BuildPipelineTests(unittest.TestCase):
         self.assertEqual(workflow.count("git checkout --detach FETCH_HEAD"), 3)
         self.assertNotIn("actions/checkout@v4", workflow)
 
+    def test_ci_uses_current_node_24_compatible_setup_actions(self) -> None:
+        workflow = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+        self.assertEqual(workflow.count("actions/setup-python@v7"), 3)
+        self.assertEqual(workflow.count("actions/setup-node@v7"), 3)
     def test_step_ids_are_unique_and_non_empty(self) -> None:
         identifiers = [step["id"] for step in self.steps]
         self.assertEqual(len(identifiers), len(set(identifiers)))
