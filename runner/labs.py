@@ -52,6 +52,9 @@ class LocalDefensiveLabs:
     def close(self) -> None:
         self._temp.cleanup()
 
+    def jwt_fixture(self) -> str:
+        return make_demo_jwt()
+
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.db_path, timeout=10, isolation_level=None)
         connection.row_factory = sqlite3.Row
@@ -124,17 +127,17 @@ class LocalDefensiveLabs:
         allowed = origin in ALLOWED_ORIGINS
         valid_token = hmac.compare_digest(token, CSRF_FIXTURE_TOKEN)
         if not (allowed and valid_token):
-            return self._result(False, 403,
-                "403 — الخادم رفض الطلب لغياب Origin مسموح أو CSRF token صالح.",
-                origin_allowed=allowed, token_valid=valid_token)
+            return self._result(True, 200,
+                "نجح الاختبار: الخادم رفض الطلب غير الصالح (403).",
+                control_status=403, origin_allowed=allowed, token_valid=valid_token)
         return self._result(True, 200, "200 — قُبل الطلب بعد فحص Origin وCSRF token.")
 
     def _cors(self, values: list[str]) -> dict[str, Any]:
         origin = values[0].strip() if values else ""
         if origin not in ALLOWED_ORIGINS:
-            return self._result(False, 403,
-                "لم يُصدر الخادم Access-Control-Allow-Origin لهذا المصدر.",
-                allow_origin=None, credentials=False)
+            return self._result(True, 200,
+                "نجح الاختبار: لم يصدر الخادم CORS header لمصدر غير مسموح.",
+                control_status=403, allow_origin=None, credentials=False)
         return self._result(True, 200, "المصدر مطابق لقائمة السماح الدقيقة.",
                             allow_origin=origin, credentials=True)
 
@@ -148,7 +151,8 @@ class LocalDefensiveLabs:
         allowed_fields = {"display_name"}
         rejected = sorted(set(submitted) - allowed_fields)
         if rejected:
-            return self._result(False, 403, "الخادم رفض الحقول المحمية أو غير المعروفة.",
+            return self._result(True, 200, "نجح الاختبار: الخادم رفض الحقول المحمية أو غير المعروفة.",
+                                control_status=403,
                                 accepted_fields=sorted(set(submitted) & allowed_fields),
                                 rejected_fields=rejected)
         return self._result(True, 200, "تم تحديث الحقول المسموح بها فقط.",
@@ -165,8 +169,9 @@ class LocalDefensiveLabs:
                 (invoice_id, "student-1001"),
             ).fetchone()
         if row is None:
-            return self._result(False, 403,
-                "403 — لا توجد فاتورة مملوكة للحساب التجريبي بهذا المعرّف.")
+            return self._result(True, 200,
+                "نجح الاختبار: الخادم منع قراءة سجل لا يملكه الحساب (403).",
+                control_status=403)
         return self._result(True, 200, "الفاتورة تخص الحساب التجريبي الحالي.",
                             invoice_id=row["invoice_id"], amount=row["amount"])
 
@@ -200,16 +205,18 @@ class LocalDefensiveLabs:
         }
         filename = values[0].strip() if values else ""
         if filename not in fixtures:
-            return self._result(False, 403,
-                "رفض الوصول: الملف ليس ضمن قائمة الملفات التدريبية المسموحة.")
+            return self._result(True, 200,
+                "نجح الاختبار: الخادم رفض ملفًا خارج القائمة المسموحة (403).",
+                control_status=403)
         return self._result(True, 200, "تمت قراءة ملف fixture مسموح.",
                             filename=filename, content=fixtures[filename])
 
     def _allowlisted_fetch(self, values: list[str]) -> dict[str, Any]:
         parsed = urlsplit(values[0].strip() if values else "")
         if parsed.scheme != "https" or parsed.hostname != "docs.nyx.test" or parsed.path != "/guide":
-            return self._result(False, 403,
-                "رفض الوجهة: المعمل لا ينفذ اتصالات خارجية ويقبل fixture محددًا فقط.")
+            return self._result(True, 200,
+                "نجح الاختبار: تم رفض الوجهة غير المسموحة دون إجراء اتصال خارجي.",
+                control_status=403)
         return self._result(True, 200,
             "تم إرجاع fixture محلي مطابق لقائمة السماح؛ لم يُفتح أي اتصال شبكي.",
             content="دليل HTTP المحلي: افحص حالة الاستجابة والرؤوس.")
@@ -250,9 +257,9 @@ class LocalDefensiveLabs:
         stock, price, max_order = 5, 100, 500
         total = quantity * price
         if quantity < 1 or quantity > stock or total > max_order:
-            return self._result(False, 422,
-                "الطلب مرفوض: تحقق من أن الكمية موجبة وضمن المخزون وحد الطلب.",
-                quantity=quantity, total=total, stock=stock)
+            return self._result(True, 200,
+                "نجح الاختبار: الخادم رفض الطلب غير المطابق لقواعد الكمية والمخزون.",
+                control_status=422, quantity=quantity, total=total, stock=stock)
         return self._result(True, 200, "الطلب مقبول بعد التحقق من قواعد العمل.",
                             quantity=quantity, total=total, stock=stock)
 
