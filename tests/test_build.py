@@ -53,6 +53,15 @@ class BuildPipelineTests(unittest.TestCase):
         self.assertEqual(sum(len(step["quiz"]) for step in css_steps), 8)
         self.assertTrue(all(step["code"] and len(step["tasks"]) >= 3 for step in css_steps))
 
+    def test_local_runner_and_defensive_lab_service_files_exist(self) -> None:
+        runner = ROOT / "runner"
+        for filename in ("server.py", "sandbox.py", "labs.py", "Dockerfile", "README.md"):
+            with self.subTest(filename=filename):
+                self.assertTrue((runner / filename).is_file())
+        self.assertTrue((ROOT / "tests" / "test_local_labs.py").is_file())
+        self.assertTrue((ROOT / "tests" / "test_runner_server.py").is_file())
+        self.assertTrue((ROOT / "tests" / "test_sandbox_docker.py").is_file())
+
     def test_python_course_parts_are_loaded_in_order(self) -> None:
         python_steps = [
             step for step in self.steps
@@ -66,13 +75,13 @@ class BuildPipelineTests(unittest.TestCase):
 
     def test_ci_checks_out_the_pull_request_head_commit(self) -> None:
         workflow = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
-        self.assertEqual(workflow.count("git init --object-format=sha256 ."), 3)
-        self.assertEqual(workflow.count("git checkout --detach FETCH_HEAD"), 3)
+        self.assertEqual(workflow.count("git init --object-format=sha256 ."), 4)
+        self.assertEqual(workflow.count("git checkout --detach FETCH_HEAD"), 4)
         self.assertNotIn("actions/checkout@v4", workflow)
 
     def test_ci_uses_current_node_24_compatible_setup_actions(self) -> None:
         workflow = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
-        self.assertEqual(workflow.count("actions/setup-python@v7"), 3)
+        self.assertEqual(workflow.count("actions/setup-python@v7"), 4)
         self.assertEqual(workflow.count("actions/setup-node@v7"), 3)
     def test_step_ids_are_unique_and_non_empty(self) -> None:
         identifiers = [step["id"] for step in self.steps]
