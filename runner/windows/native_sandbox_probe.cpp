@@ -491,7 +491,7 @@ int ChildProbe(const wchar_t* sentinelPath, unsigned short port, const std::wstr
     }
 
     const std::string result =
-        std::string("APPCONTAINER=") + (isAppContainer ? "1\n" : "0\n") +
+        std::string("APPCONTAINER=") + (isAppContainerValue ? "1\n" : "0\n") +
         "APPCONTAINER_SID_PRESENT=" + (appContainerSidPresent ? "1\n" : "0\n") +
         "TOKEN_QUERY_ERROR=" + std::to_string(tokenIsAppContainerError) + "\n" +
         "FILE_BLOCKED=" + (fileBlocked ? "1\n" : "0\n") +
