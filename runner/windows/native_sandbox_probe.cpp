@@ -280,7 +280,7 @@ int RunCapturedProcess(const std::wstring& resultPath,
         const int required = WideCharToMultiByte(CP_UTF8, 0, value.data(),
             static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
         if (required <= 0) return "<wide-to-utf8-failed>";
-        std::string converted(static_cast<size_t>(required), '\\0');
+        std::string converted(static_cast<size_t>(required), '\0');
         const int written = WideCharToMultiByte(CP_UTF8, 0, value.data(),
             static_cast<int>(value.size()), converted.data(), required, nullptr, nullptr);
         if (written != required) return "<wide-to-utf8-failed>";
