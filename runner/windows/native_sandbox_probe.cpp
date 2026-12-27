@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cwchar>
+#include <filesystem>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -542,9 +543,9 @@ int RunPrimitiveSelfTest() {
         appContainerSid = nullptr;
         DeleteFileW(sentinel.c_str());
         DeleteFileW(executable.c_str());
-        RemoveDirectoryW(workspace.c_str());
-        RemoveDirectoryW(runtimeDirectory.c_str());
-        RemoveDirectoryW(root.c_str());
+        std::error_code cleanupError;
+        std::filesystem::remove_all(root, cleanupError);
+        if (cleanupError) throw std::runtime_error("Could not clean primitive-test workspace");
         WSACleanup();
         std::cout << "WINDOWS_APPCONTAINER_JOB_PRIMITIVES=PASS\n";
         return 0;
@@ -607,14 +608,9 @@ int RunPackagedRuntimes(const std::wstring& pythonExe,
         appContainerSid = nullptr;
         DeleteFileW(source.c_str());
         DeleteFileW(output.c_str());
-        RemoveDirectoryW((workspace + L"\\temp").c_str());
-        RemoveDirectoryW((workspace + L"\\appdata").c_str());
-        RemoveDirectoryW((workspace + L"\\localappdata").c_str());
-        RemoveDirectoryW((workspace + L"\\profile").c_str());
-        RemoveDirectoryW((workspace + L"\\zig-local").c_str());
-        RemoveDirectoryW((workspace + L"\\zig-global").c_str());
-        RemoveDirectoryW(workspace.c_str());
-        RemoveDirectoryW(root.c_str());
+        std::error_code cleanupError;
+        std::filesystem::remove_all(root, cleanupError);
+        if (cleanupError) throw std::runtime_error("Could not clean packaged-runtime workspace");
         std::cout << "WINDOWS_APPCONTAINER_PYTHON_NODE_C=PASS\n";
         return 0;
     } catch (...) {
