@@ -230,7 +230,7 @@ std::string ReadTextFile(const std::wstring& path) {
         FILE_ATTRIBUTE_NORMAL, nullptr));
     if (!file) return {};
     LARGE_INTEGER size{};
-    if (!GetFileSizeEx(file.get(), &size) || size.QuadPart < 0 || size.QuadPart > 8192)
+    if (!GetFileSizeEx(file.get(), &size) || size.QuadPart < 0 || size.QuadPart > 32768)
         return {};
     std::string contents(static_cast<size_t>(size.QuadPart), '\0');
     DWORD read = 0;
@@ -238,6 +238,96 @@ std::string ReadTextFile(const std::wstring& path) {
             static_cast<DWORD>(contents.size()), &read, nullptr) ||
             read != static_cast<DWORD>(contents.size()))) return {};
     return contents;
+}
+
+
+int RunCapturedProcess(const std::wstring& resultPath,
+    const std::wstring& executable,
+    const std::vector<std::wstring>& arguments,
+    DWORD timeoutMs) {
+    HANDLE token = nullptr;
+    DWORD appContainerValue = 0;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        throw std::runtime_error("Capture wrapper could not query its process token");
+    const BOOL tokenRead = GetTokenInformation(token, TokenIsAppContainer,
+        &appContainerValue, sizeof(appContainerValue), nullptr);
+    const DWORD tokenError = tokenRead ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(token);
+    if (!tokenRead || appContainerValue == 0) {
+        WriteTextFile(resultPath, "Capture wrapper is not running as an AppContainer. TOKEN_ERROR=" +
+            std::to_string(tokenError));
+        return 1;
+    }
+
+    SECURITY_ATTRIBUTES inheritable{};
+    inheritable.nLength = sizeof(inheritable);
+    inheritable.bInheritHandle = TRUE;
+
+    Handle logFile(CreateFileW(resultPath.c_str(), GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, &inheritable, CREATE_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!logFile) {
+        const DWORD error = GetLastError();
+        throw std::runtime_error("Could not create compiler diagnostic log: " + std::to_string(error));
+    }
+
+    Handle nullInput(CreateFileW(L"NUL", GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, &inheritable, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!nullInput) throw std::runtime_error("Could not open null input for compiler process");
+
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = nullInput.get();
+    startup.hStdOutput = logFile.get();
+    startup.hStdError = logFile.get();
+
+    std::wstring commandLine = QuoteArgument(executable);
+    for (const auto& argument : arguments) {
+        commandLine += L" ";
+        commandLine += QuoteArgument(argument);
+    }
+    std::vector<wchar_t> mutableCommand(commandLine.begin(), commandLine.end());
+    mutableCommand.push_back(L'\0');
+
+    PROCESS_INFORMATION processInfo{};
+    const BOOL created = CreateProcessW(
+        executable.c_str(), mutableCommand.data(), nullptr, nullptr, TRUE,
+        CREATE_NO_WINDOW, nullptr, nullptr, &startup, &processInfo);
+    const DWORD createError = created ? ERROR_SUCCESS : GetLastError();
+    logFile.reset();
+    nullInput.reset();
+
+    if (!created) {
+        WriteTextFile(resultPath, "CreateProcessW for compiler failed: " + std::to_string(createError));
+        return 1;
+    }
+
+    Handle process(processInfo.hProcess);
+    Handle thread(processInfo.hThread);
+    const DWORD wait = WaitForSingleObject(process.get(), timeoutMs);
+    bool timedOut = false;
+    if (wait == WAIT_TIMEOUT) {
+        timedOut = true;
+        TerminateProcess(process.get(), ERROR_TIMEOUT);
+        WaitForSingleObject(process.get(), 3000);
+    } else if (wait != WAIT_OBJECT_0) {
+        const DWORD error = GetLastError();
+        TerminateProcess(process.get(), ERROR_PROCESS_ABORTED);
+        WaitForSingleObject(process.get(), 3000);
+        throw std::runtime_error("Could not wait for compiler process: " + std::to_string(error));
+    }
+
+    DWORD exitCode = STILL_ACTIVE;
+    if (!GetExitCodeProcess(process.get(), &exitCode))
+        throw std::runtime_error("Could not read compiler process exit code");
+
+    std::string diagnostics = ReadTextFile(resultPath);
+    diagnostics += "\nWRAPPED_PROCESS_EXIT_CODE=" + std::to_string(exitCode);
+    diagnostics += "\nWRAPPED_PROCESS_TIMED_OUT=" + std::string(timedOut ? "1" : "0");
+    WriteTextFile(resultPath, diagnostics);
+    return (!timedOut && exitCode == 0) ? 0 : 1;
 }
 
 void ConfigureJob(HANDLE job, bool compilerMode = false) {
@@ -691,10 +781,21 @@ int RunPackagedRuntimes(const std::wstring& pythonExe,
 
         const std::wstring source = workspace + L"\\nyx_c_probe.c";
         const std::wstring output = workspace + L"\\nyx_c_probe.exe";
+        const std::wstring wrapper = workspace + L"\\nyxlearn_capture_wrapper.exe";
+        const std::wstring compilerLog = workspace + L"\\zig-compiler.log";
         WriteTextFile(source, "#include <stdio.h>\nint main(void) { FILE *f=fopen(\"nyx-result.txt\",\"w\"); if(!f) return 2; fputs(\"NYX_C_OK\",f); fclose(f); return 0; }\n");
-        RequireSuccessfulRun(zigExe, { L"cc", L"-target", L"x86_64-windows-gnu",
-            L"-O1", L"-o", output, source },
-            workspace, runtimePath, appContainerSid, 90000, L"", "", true);
+
+        wchar_t currentExecutable[MAX_PATH + 1]{};
+        const DWORD currentLength = GetModuleFileNameW(nullptr, currentExecutable, MAX_PATH);
+        if (currentLength == 0 || currentLength >= MAX_PATH ||
+            !CopyFileW(currentExecutable, wrapper.c_str(), FALSE)) {
+            throw std::runtime_error("Could not stage the sandbox compiler-output wrapper");
+        }
+
+        RequireSuccessfulRun(wrapper,
+            { L"--capture", compilerLog, zigExe, L"cc", L"-target",
+              L"x86_64-windows-gnu", L"-O1", L"-o", output, source },
+            workspace, runtimePath, appContainerSid, 90000, compilerLog, "", true);
         RequireSuccessfulRun(output, {}, workspace, runtimePath, appContainerSid,
             15000, markerFile, "NYX_C_OK");
 
@@ -703,6 +804,8 @@ int RunPackagedRuntimes(const std::wstring& pythonExe,
         appContainerSid = nullptr;
         DeleteFileW(source.c_str());
         DeleteFileW(output.c_str());
+        DeleteFileW(wrapper.c_str());
+        DeleteFileW(compilerLog.c_str());
         std::error_code cleanupError;
         std::filesystem::remove_all(root, cleanupError);
         if (cleanupError) throw std::runtime_error("Could not clean packaged-runtime workspace");
@@ -722,6 +825,11 @@ int wmain(int argc, wchar_t** argv) {
             if (argc != 5) return 64;
             return ChildProbe(argv[2],
                 static_cast<unsigned short>(std::wcstoul(argv[3], nullptr, 10)), argv[4]);
+        }
+        if (argc >= 4 && std::wstring(argv[1]) == L"--capture") {
+            std::vector<std::wstring> commandArguments;
+            for (int i = 4; i < argc; ++i) commandArguments.emplace_back(argv[i]);
+            return RunCapturedProcess(argv[2], argv[3], commandArguments, 80000);
         }
         if (argc == 2 && std::wstring(argv[1]) == L"--child-sleep") {
             Sleep(60000);
