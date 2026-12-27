@@ -1,6 +1,6 @@
 # Windows self-contained runtime plan (V1)
 
-Status: **architecture proposal; implementation and security validation not yet complete**.
+Status: **implementation prototype and CI verification in progress; not release-ready**.
 
 ## Product requirement
 
@@ -17,6 +17,14 @@ This document deliberately does not claim that a self-contained runtime has alre
 - The Windows target in `package.json` is currently Electron Builder's `portable` target, not a guided installer.
 - The renderer currently needs a manually entered service URL/token for the runner.
 - Existing Docker integration tests cover Python, JavaScript, C, and a network-disabled container. These tests do not validate a Windows-native sandbox.
+
+## Phase 0 implementation prototype
+
+The Windows CI workflow now compiles a native probe and is designed to test the selected Windows security primitives and the actual packaged runtimes. The probe is not yet evidence of success; only a green run of the dedicated Windows job can establish that the smoke tests passed.
+
+Pinned x64 candidates are recorded in [`runner/windows/runtime-candidates.json`](../runner/windows/runtime-candidates.json): Python 3.15.3 embeddable, Node.js 26.15.1 LTS, and Zig 0.17.1 (`zig cc`). The published archives total roughly 150 MB before extraction and before Electron itself. The final installer can prune unused files only after tests prove which runtime assets are required.
+
+The probe tests, in a no-capability AppContainer, denial of a file outside its workspace, denial of a loopback network connection, omission of a parent-process secret from the child environment, and Job Object termination. A second probe runs Python and Node and compiles/runs a C program via Zig inside that same AppContainer. These are compatibility smoke tests, not a complete adversarial security review.
 
 ## Decision to validate
 
@@ -90,11 +98,13 @@ Only ship runtime files actually used by the locked versions of the app. Include
 ## Implementation phases and acceptance gates
 
 ### Phase 0 — Compatibility and redistribution audit
-- Confirm minimum Windows version/architecture from project requirements.
-- Confirm AppContainer process creation works for packaged Python, Node, Clang, and compiled C output.
-- Verify redistribution licenses, signatures, hashes, and sizes for every runtime.
-- Prototype the native runner outside the production app.
-- **Gate:** all three languages execute in the restricted context on a clean Windows VM with no Docker, WSL, Python, Node, or compiler installed.
+- [x] Pin current x64 runtime candidates and archive hashes in `runner/windows/runtime-candidates.json`.
+- [x] Add a native Windows AppContainer + Job Object smoke-test executable.
+- [x] Add a Windows CI job to compile the probe and run the compatibility checks.
+- [ ] Confirm AppContainer process creation and no-network/no-outside-file restrictions on the Windows CI runner.
+- [ ] Confirm packaged Python, Node, Zig C compilation, and compiled C execution all work inside that AppContainer.
+- [ ] Verify signatures, redistribute licenses, third-party notices, and an SBOM for the exact final runtime payload.
+- **Gate:** all three languages execute inside the restricted context on a clean Windows machine with no Docker, WSL, Python, Node, or compiler installed. CI is a necessary gate, not a substitute for a final clean-machine check.
 
 ### Phase 1 — Native runner
 - Implement restricted token/AppContainer creation, Job Object limits, safe process creation, bounded output, timeout/cancel, workspace ACLs, and deterministic cleanup.
@@ -132,6 +142,15 @@ Only ship runtime files actually used by the locked versions of the app. Include
 | Upgrade | User progress retained |
 | Uninstall | App removed; user data preserved unless explicitly selected |
 | Unsupported Windows build | Code runner disabled with a clear explanation |
+
+## Current implementation artifacts
+
+- `runner/windows/native_sandbox_probe.cpp`: native AppContainer/Job Object and packaged-runtime proof harness.
+- `runner/windows/CMakeLists.txt`: MSVC build and CTest registration.
+- `.github/workflows/build.yml`: `windows-native-sandbox-probe` job on `windows-2022` downloads and hash-checks the pinned archives before invoking the runtime proof.
+- `runner/windows/runtime-candidates.json`: version, URL, hash, size, and licensing review metadata.
+
+The current probe is deliberately separate from the production Electron app. It does not yet implement the final per-run service protocol, process broker, installer, crash recovery, upgrade, or uninstall lifecycle.
 
 ## V1 completion definition
 
