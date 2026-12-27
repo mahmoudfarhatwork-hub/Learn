@@ -823,7 +823,8 @@ int RunPackagedRuntimes(const std::wstring& pythonExe,
         }
 
         RequireSuccessfulRun(wrapper,
-            { L"--capture", compilerLog, tccExe, L"-o", output, source },
+            { L"--capture", compilerLog, tccExe, L"-B", tccLibraryDirectory,
+              L"-o", output, source },
             workspace, runtimePath, tccLibraryDirectory, appContainerSid,
             90000, compilerLog, "", true);
         RequireSuccessfulRun(output, {}, workspace, runtimePath,
