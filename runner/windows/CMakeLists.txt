@@ -4,7 +4,7 @@ project(nyxlearn_windows_sandbox_probe LANGUAGES CXX)
 add_executable(nyxlearn_sandbox_probe native_sandbox_probe.cpp)
 target_compile_features(nyxlearn_sandbox_probe PRIVATE cxx_std_17)
 target_compile_definitions(nyxlearn_sandbox_probe PRIVATE UNICODE _UNICODE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
-target_link_libraries(nyxlearn_sandbox_probe PRIVATE userenv advapi32 aclapi ws2_32)
+target_link_libraries(nyxlearn_sandbox_probe PRIVATE userenv advapi32 ws2_32)
 
 if(MSVC)
   set_property(TARGET nyxlearn_sandbox_probe PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
