@@ -478,8 +478,7 @@ void RequireSuccessfulRun(const std::wstring& executable,
     auto result = WaitAndCollect(process, job.get(), timeoutMs);
     if (result.timedOut || result.exitCode != 0 || result.output.find(expected) == std::string::npos) {
         std::cerr << result.output;
-        throw std::runtime_error("Runtime probe failed for executable: " +
-            std::string(executable.begin(), executable.end()));
+        throw std::runtime_error("Packaged runtime probe failed: timeout, non-zero exit, or expected output marker missing.");
     }
     std::cout << expected << "\n";
 }
