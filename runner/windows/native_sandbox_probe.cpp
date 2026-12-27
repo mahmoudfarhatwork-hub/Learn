@@ -207,7 +207,7 @@ void WriteTextFile(const std::wstring& path, const std::string& contents) {
     if (!file) throw std::runtime_error("Could not create sandbox test source file");
     DWORD written = 0;
     if (!WriteFile(file.get(), contents.data(), static_cast<DWORD>(contents.size()),
-                   &written, nullptr) || written != contents.size())
+                   &written, nullptr) || written != static_cast<DWORD>(contents.size()))
         throw std::runtime_error("Could not write sandbox test source file");
 }
 
@@ -374,7 +374,7 @@ SOCKET StartLoopbackListener(unsigned short& port) {
         closesocket(listener);
         throw std::runtime_error("Could not create loopback test listener");
     }
-    int addressLength = sizeof(address);
+    int addressLength = static_cast<int>(sizeof(address));
     if (getsockname(listener, reinterpret_cast<sockaddr*>(&address), &addressLength) == SOCKET_ERROR) {
         closesocket(listener);
         throw std::runtime_error("getsockname failed");
