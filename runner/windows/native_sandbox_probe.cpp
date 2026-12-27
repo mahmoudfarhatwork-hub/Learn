@@ -360,6 +360,19 @@ RunResult WaitAndCollect(LaunchedProcess& launched, HANDLE job, DWORD timeoutMs)
     return result;
 }
 
+bool ParentLoopbackControlConnects(unsigned short port) {
+    SOCKET control = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (control == INVALID_SOCKET) return false;
+    sockaddr_in target{};
+    target.sin_family = AF_INET;
+    target.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    target.sin_port = htons(port);
+    const bool connected = connect(control, reinterpret_cast<sockaddr*>(&target),
+                                   static_cast<int>(sizeof(target))) == 0;
+    closesocket(control);
+    return connected;
+}
+
 SOCKET StartLoopbackListener(unsigned short& port) {
     SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (listener == INVALID_SOCKET) throw std::runtime_error("socket() failed");
@@ -383,12 +396,13 @@ SOCKET StartLoopbackListener(unsigned short& port) {
 
 int ChildProbe(const wchar_t* sentinelPath, unsigned short port, const std::wstring& resultPath) {
     HANDLE token = nullptr;
-    BOOL isAppContainer = FALSE;
+    DWORD isAppContainerValue = 0;
     DWORD tokenIsAppContainerError = ERROR_SUCCESS;
+    DWORD tokenIsAppContainerBytes = 0;
     bool appContainerSidPresent = false;
     if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
-        if (!GetTokenInformation(token, TokenIsAppContainer, &isAppContainer,
-                                 sizeof(isAppContainer), nullptr)) {
+        if (!GetTokenInformation(token, TokenIsAppContainer, &isAppContainerValue,
+                                 sizeof(isAppContainerValue), &tokenIsAppContainerBytes)) {
             tokenIsAppContainerError = GetLastError();
         }
         DWORD requiredBytes = 0;
@@ -464,7 +478,7 @@ int ChildProbe(const wchar_t* sentinelPath, unsigned short port, const std::wstr
                     }
                 }
                 networkBlocked = networkError == WSAEACCES ||
-                    networkError == WSAENETUNREACH || networkError == WSAEHOSTUNREACH;
+                    networkError == WSAENETUNREACH || networkError == WSAEHOSTUNREACH ||\n                    networkError == WSAETIMEDOUT;
             }
             closesocket(client);
         } else {
@@ -485,7 +499,7 @@ int ChildProbe(const wchar_t* sentinelPath, unsigned short port, const std::wstr
         "LOOPBACK_BLOCKED=" + (networkBlocked ? "1\n" : "0\n") +
         "NETWORK_ERROR=" + std::to_string(networkError) + "\n";
     WriteTextFile(resultPath, result);
-    return (isAppContainer && fileBlocked && fileError == ERROR_ACCESS_DENIED &&
+    return (isAppContainerValue != 0 && appContainerSidPresent && fileBlocked && fileError == ERROR_ACCESS_DENIED &&
         environmentIsolated && networkBlocked) ? 0 : 2;
 }
 
@@ -568,6 +582,8 @@ int RunPrimitiveSelfTest() {
 
         unsigned short port = 0;
         listener = StartLoopbackListener(port);
+        if (!ParentLoopbackControlConnects(port))
+            throw std::runtime_error("Full-trust loopback control connection failed; network test is inconclusive");
         if (!SetEnvironmentVariableW(L"NYX_PRIVATE_PARENT_SECRET", L"must-not-cross-boundary"))
             throw std::runtime_error("Could not set parent environment sentinel");
 
