@@ -10,6 +10,7 @@
 #include <cwchar>
 #include <filesystem>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <thread>
