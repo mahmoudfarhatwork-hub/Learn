@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import hmac
 import json
+import os
 import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,7 +12,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from labs import LocalDefensiveLabs
-from sandbox import DockerSandbox, SandboxError
+from sandbox import DockerSandbox, SandboxError, WindowsAppContainerSandbox
 
 MAX_REQUEST_BYTES = 40 * 1024
 ALLOWED_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -30,11 +31,17 @@ def _origin_allowed(origin: str | None) -> bool:
 class RunnerApplication:
     def __init__(self, token: str, image: str | None = None) -> None:
         self.token = token
-        self.sandbox = DockerSandbox(image)
+        if os.name == "nt" and os.environ.get("NYX_NATIVE_RUNNER"):
+            self.sandbox = WindowsAppContainerSandbox()
+        else:
+            self.sandbox = DockerSandbox(image)
         self.labs = LocalDefensiveLabs()
         self.execution_slots = threading.BoundedSemaphore(2)
 
     def close(self) -> None:
+        close_sandbox = getattr(self.sandbox, "close", None)
+        if callable(close_sandbox):
+            close_sandbox()
         self.labs.close()
 
 
@@ -126,6 +133,10 @@ class NyxRequestHandler(BaseHTTPRequestHandler):
         if not self._authorized():
             self._send(401, {"error": "Runner token غير صحيح أو غير موجود."})
             return
+        if self.path == "/shutdown":
+            self._send(200, {"ok": True, "message": "Stopping NyxLearn local service."})
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
+            return
         try:
             payload = self._read_json()
         except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -184,7 +195,7 @@ def main() -> None:
     print(f"Runner token (paste in app settings; keep private): {token}", flush=True)
     if args.lan:
         print("WARNING: LAN mode exposes the service to the local network. Use a trusted network and firewall.", flush=True)
-    print("Learner containers have no network and have resource/time/output limits.", flush=True)
+    print("Learner execution has no network and has resource/time/output limits.", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
