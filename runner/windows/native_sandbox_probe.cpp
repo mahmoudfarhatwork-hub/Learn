@@ -7,9 +7,11 @@
 #include <sddl.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cwchar>
 #include <filesystem>
 #include <iostream>
+#include <mutex>
 #include <sstream>
 #include <iterator>
 #include <stdexcept>
@@ -339,6 +341,364 @@ int RunCapturedProcess(const std::wstring& resultPath,
     return (!timedOut && exitCode == 0) ? 0 : 1;
 }
 
+
+
+int RunUserProcess(const std::wstring& stdoutPath,
+    const std::wstring& stderrPath,
+    const std::wstring& statusPath,
+    const std::wstring& executable,
+    const std::vector<std::wstring>& arguments,
+    DWORD timeoutMs) {
+    SECURITY_ATTRIBUTES inheritable{};
+    inheritable.nLength = sizeof(inheritable);
+    inheritable.bInheritHandle = TRUE;
+
+    HANDLE stdoutReadRaw = nullptr, stdoutWriteRaw = nullptr;
+    HANDLE stderrReadRaw = nullptr, stderrWriteRaw = nullptr;
+    HANDLE stdinReadRaw = nullptr, stdinWriteRaw = nullptr;
+    auto closeRaw = [](HANDLE& value) {
+        if (value && value != INVALID_HANDLE_VALUE) CloseHandle(value);
+        value = nullptr;
+    };
+
+    if (!CreatePipe(&stdoutReadRaw, &stdoutWriteRaw, &inheritable, 0) ||
+        !CreatePipe(&stderrReadRaw, &stderrWriteRaw, &inheritable, 0) ||
+        !CreatePipe(&stdinReadRaw, &stdinWriteRaw, &inheritable, 0)) {
+        const DWORD error = GetLastError();
+        closeRaw(stdoutReadRaw); closeRaw(stdoutWriteRaw);
+        closeRaw(stderrReadRaw); closeRaw(stderrWriteRaw);
+        closeRaw(stdinReadRaw); closeRaw(stdinWriteRaw);
+        WriteTextFile(statusPath, "SPAWN_ERROR=" + std::to_string(error) + "\n");
+        return 1;
+    }
+
+    Handle stdoutRead(stdoutReadRaw), stdoutWrite(stdoutWriteRaw);
+    Handle stderrRead(stderrReadRaw), stderrWrite(stderrWriteRaw);
+    Handle stdinRead(stdinReadRaw), stdinWrite(stdinWriteRaw);
+
+    if (!SetHandleInformation(stdoutRead.get(), HANDLE_FLAG_INHERIT, 0) ||
+        !SetHandleInformation(stderrRead.get(), HANDLE_FLAG_INHERIT, 0) ||
+        !SetHandleInformation(stdinWrite.get(), HANDLE_FLAG_INHERIT, 0)) {
+        const DWORD error = GetLastError();
+        WriteTextFile(statusPath, "SPAWN_ERROR=" + std::to_string(error) + "\n");
+        return 1;
+    }
+
+    SIZE_T attributeBytes = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &attributeBytes);
+    std::vector<unsigned char> attributeStorage(attributeBytes);
+    auto* attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributeStorage.data());
+    if (!InitializeProcThreadAttributeList(attributes, 1, 0, &attributeBytes)) {
+        const DWORD error = GetLastError();
+        WriteTextFile(statusPath, "SPAWN_ERROR=" + std::to_string(error) + "\n");
+        return 1;
+    }
+
+    HANDLE inheritedHandles[] = { stdinRead.get(), stdoutWrite.get(), stderrWrite.get() };
+    if (!UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            inheritedHandles, sizeof(inheritedHandles), nullptr, nullptr)) {
+        const DWORD error = GetLastError();
+        DeleteProcThreadAttributeList(attributes);
+        WriteTextFile(statusPath, "SPAWN_ERROR=" + std::to_string(error) + "\n");
+        return 1;
+    }
+
+    STARTUPINFOEXW startup{};
+    startup.StartupInfo.cb = sizeof(startup);
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = stdinRead.get();
+    startup.StartupInfo.hStdOutput = stdoutWrite.get();
+    startup.StartupInfo.hStdError = stderrWrite.get();
+    startup.lpAttributeList = attributes;
+
+    std::wstring commandLine = QuoteArgument(executable);
+    for (const auto& argument : arguments) {
+        commandLine += L" ";
+        commandLine += QuoteArgument(argument);
+    }
+    std::vector<wchar_t> mutableCommand(commandLine.begin(), commandLine.end());
+    mutableCommand.push_back(L'\0');
+
+    PROCESS_INFORMATION processInfo{};
+    const ULONGLONG started = GetTickCount64();
+    const BOOL created = CreateProcessW(
+        executable.c_str(), mutableCommand.data(), nullptr, nullptr, TRUE,
+        EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
+        nullptr, nullptr, reinterpret_cast<LPSTARTUPINFOW>(&startup), &processInfo);
+    const DWORD createError = created ? ERROR_SUCCESS : GetLastError();
+    DeleteProcThreadAttributeList(attributes);
+
+    stdinRead.reset();
+    stdoutWrite.reset();
+    stderrWrite.reset();
+    stdinWrite.reset(); // The learner process receives EOF immediately.
+
+    if (!created) {
+        WriteTextFile(statusPath, "SPAWN_ERROR=" + std::to_string(createError) + "\n");
+        return 1;
+    }
+
+    Handle process(processInfo.hProcess);
+    Handle thread(processInfo.hThread);
+    std::string stdoutText;
+    std::string stderrText;
+    std::mutex outputMutex;
+    std::atomic<size_t> capturedBytes{0};
+    std::atomic<bool> outputTruncated{false};
+
+    auto drainPipe = [&](HANDLE pipe, std::string& destination) {
+        char buffer[2048];
+        DWORD bytesRead = 0;
+        while (ReadFile(pipe, buffer, sizeof(buffer), &bytesRead, nullptr) && bytesRead > 0) {
+            const size_t previous = capturedBytes.fetch_add(static_cast<size_t>(bytesRead));
+            const size_t remaining = previous < 20000 ? 20000 - previous : 0;
+            const size_t keep = std::min<size_t>(remaining, static_cast<size_t>(bytesRead));
+            if (keep < static_cast<size_t>(bytesRead))
+                outputTruncated.store(true);
+            if (keep > 0) {
+                std::lock_guard<std::mutex> lock(outputMutex);
+                destination.append(buffer, keep);
+            }
+        }
+    };
+
+    std::thread stdoutReader(drainPipe, stdoutRead.get(), std::ref(stdoutText));
+    std::thread stderrReader(drainPipe, stderrRead.get(), std::ref(stderrText));
+
+    const DWORD wait = WaitForSingleObject(process.get(), timeoutMs);
+    bool timedOut = false;
+    DWORD exitCode = STILL_ACTIVE;
+    if (wait == WAIT_TIMEOUT) {
+        timedOut = true;
+        TerminateProcess(process.get(), ERROR_TIMEOUT);
+        WaitForSingleObject(process.get(), 2000);
+    } else if (wait != WAIT_OBJECT_0) {
+        const DWORD error = GetLastError();
+        TerminateProcess(process.get(), ERROR_PROCESS_ABORTED);
+        WaitForSingleObject(process.get(), 2000);
+        CancelSynchronousIo(stdoutReader.native_handle());
+        CancelSynchronousIo(stderrReader.native_handle());
+        stdoutReader.join();
+        stderrReader.join();
+        throw std::runtime_error("Could not wait for learner process: " + std::to_string(error));
+    }
+
+    if (!GetExitCodeProcess(process.get(), &exitCode))
+        exitCode = ERROR_PROCESS_ABORTED;
+
+    // A learner may leave descendants holding pipe handles. Cancel pending reads;
+    // the parent Job Object closes the whole process tree immediately after this wrapper exits.
+    CancelSynchronousIo(stdoutReader.native_handle());
+    CancelSynchronousIo(stderrReader.native_handle());
+    stdoutReader.join();
+    stderrReader.join();
+
+    const ULONGLONG elapsed = GetTickCount64() - started;
+    WriteTextFile(stdoutPath, stdoutText);
+    WriteTextFile(stderrPath, stderrText);
+
+    std::string status =
+        "EXIT_CODE=" + std::to_string(exitCode) + "\n" +
+        "TIMED_OUT=" + std::string(timedOut ? "1" : "0") + "\n" +
+        "OUTPUT_TRUNCATED=" + std::string(outputTruncated.load() ? "1" : "0") + "\n" +
+        "DURATION_MS=" + std::to_string(elapsed) + "\n";
+    WriteTextFile(statusPath, status);
+    return 0;
+}
+
+std::string JsonEscape(const std::string& value) {
+    std::string result;
+    result.reserve(value.size() + 16);
+    const char hex[] = "0123456789abcdef";
+    for (unsigned char ch : value) {
+        switch (ch) {
+        case '"': result += "\\\""; break;
+        case '\\': result += "\\\\"; break;
+        case '\b': result += "\\b"; break;
+        case '\f': result += "\\f"; break;
+        case '\n': result += "\\n"; break;
+        case '\r': result += "\\r"; break;
+        case '\t': result += "\\t"; break;
+        default:
+            if (ch < 0x20) {
+                result += "\\u00";
+                result += hex[(ch >> 4) & 0x0f];
+                result += hex[ch & 0x0f];
+            } else {
+                result += static_cast<char>(ch);
+            }
+        }
+    }
+    return result;
+}
+
+long long StatusValue(const std::string& status, const std::string& key, long long fallback) {
+    const std::string marker = key + "=";
+    const size_t position = status.find(marker);
+    if (position == std::string::npos) return fallback;
+    const size_t start = position + marker.size();
+    const size_t end = status.find_first_of("\r\n", start);
+    try {
+        return std::stoll(status.substr(start, end == std::string::npos ? end : end - start));
+    } catch (...) {
+        return fallback;
+    }
+}
+
+void PrintRunJson(bool ok, bool timedOut, long long exitCode,
+    const std::string& stdoutText, const std::string& stderrText,
+    long long durationMs, bool outputTruncated) {
+    std::cout << "{\"ok\":" << (ok ? "true" : "false")
+        << ",\"timed_out\":" << (timedOut ? "true" : "false")
+        << ",\"exit_code\":";
+    if (timedOut) std::cout << "null";
+    else std::cout << exitCode;
+    std::cout << ",\"stdout\":\"" << JsonEscape(stdoutText)
+        << "\",\"stderr\":\"" << JsonEscape(stderrText)
+        << "\",\"duration_ms\":" << durationMs
+        << ",\"output_truncated\":" << (outputTruncated ? "true" : "false")
+        << "}\n";
+}
+
+std::string ReadCodeFile(const std::wstring& path) {
+    Handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!file) throw std::runtime_error("Could not open submitted code file: " + std::to_string(GetLastError()));
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(file.get(), &size) || size.QuadPart <= 0 || size.QuadPart > 32 * 1024)
+        throw std::runtime_error("Submitted code must be between 1 and 32768 bytes.");
+    std::string code(static_cast<size_t>(size.QuadPart), '\0');
+    DWORD bytesRead = 0;
+    if (!ReadFile(file.get(), code.data(), static_cast<DWORD>(code.size()),
+                  &bytesRead, nullptr) || bytesRead != static_cast<DWORD>(code.size()))
+        throw std::runtime_error("Could not read submitted code file.");
+    return code;
+}
+
+int RunOneProgram(const std::wstring& language, const std::wstring& codePath,
+    const std::wstring& pythonExe, const std::wstring& nodeExe,
+    const std::wstring& tccExe, const std::wstring& tccLibraryDirectory) {
+    const ULONGLONG overallStarted = GetTickCount64();
+    std::wstring root;
+    PSID appContainerSid = nullptr;
+    bool profileCreated = false;
+
+    try {
+        if (language != L"python" && language != L"javascript" && language != L"c")
+            throw std::runtime_error("Unsupported language. Use python, javascript, or c.");
+
+        const std::string sourceCode = ReadCodeFile(codePath);
+        root = MakeTempDirectory();
+        const std::wstring inputDirectory = root + L"\\input";
+        const std::wstring workDirectory = root + L"\\work";
+        EnsureDirectory(inputDirectory);
+        EnsureDirectory(workDirectory);
+
+        std::wstring sourcePath;
+        std::wstring targetExecutable;
+        std::vector<std::wstring> targetArguments;
+        if (language == L"python") {
+            sourcePath = inputDirectory + L"\\main.py";
+            targetExecutable = pythonExe;
+            targetArguments = { L"-I", L"-B", sourcePath };
+        } else if (language == L"javascript") {
+            sourcePath = inputDirectory + L"\\main.js";
+            targetExecutable = nodeExe;
+            targetArguments = { L"--disable-proto=throw", sourcePath };
+        } else {
+            sourcePath = inputDirectory + L"\\main.c";
+            targetExecutable = tccExe;
+            targetArguments = { L"-B", tccLibraryDirectory, L"-run", sourcePath };
+        }
+        WriteTextFile(sourcePath, sourceCode);
+
+        const std::wstring pythonDirectory = ParentDirectory(pythonExe);
+        const std::wstring nodeDirectory = ParentDirectory(nodeExe);
+        const std::wstring tccDirectory = ParentDirectory(tccExe);
+        wchar_t systemPath[MAX_PATH + 1]{};
+        const UINT systemPathLength = GetSystemDirectoryW(systemPath, MAX_PATH);
+        if (systemPathLength == 0 || systemPathLength >= MAX_PATH)
+            throw std::runtime_error("Could not query Windows system directory.");
+        const std::wstring systemDirectory(systemPath, systemPathLength);
+        const std::wstring runtimePath = JoinPath(
+            JoinPath(JoinPath(pythonDirectory, nodeDirectory), tccDirectory), systemDirectory);
+
+        const std::wstring profileName = L"NyxLearnRun-" +
+            std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
+        appContainerSid = CreateProbeProfile(profileName);
+        profileCreated = true;
+
+        GrantWorkspaceParentTraversal(root, appContainerSid);
+        GrantAppContainerReadExecute(inputDirectory, appContainerSid, true);
+        GrantWorkspaceAccess(workDirectory, appContainerSid);
+        GrantAppContainerReadExecute(pythonDirectory, appContainerSid, true);
+        GrantAppContainerReadExecute(nodeDirectory, appContainerSid, true);
+        GrantAppContainerReadExecute(tccDirectory, appContainerSid, true);
+
+        const std::wstring wrapperPath = workDirectory + L"\\nyxlearn-run-wrapper.exe";
+        wchar_t currentExecutable[MAX_PATH + 1]{};
+        const DWORD currentLength = GetModuleFileNameW(nullptr, currentExecutable, MAX_PATH);
+        if (currentLength == 0 || currentLength >= MAX_PATH ||
+            !CopyFileW(currentExecutable, wrapperPath.c_str(), FALSE))
+            throw std::runtime_error("Could not stage native sandbox wrapper.");
+
+        const std::wstring stdoutPath = workDirectory + L"\\stdout.txt";
+        const std::wstring stderrPath = workDirectory + L"\\stderr.txt";
+        const std::wstring statusPath = workDirectory + L"\\status.txt";
+        Handle job(CreateJobObjectW(nullptr, nullptr));
+        if (!job) throw std::runtime_error("Could not create learner Job Object.");
+        ConfigureJob(job.get(), false);
+
+        std::vector<std::wstring> wrapperArguments = {
+            L"--capture-run", stdoutPath, stderrPath, statusPath, targetExecutable
+        };
+        wrapperArguments.insert(wrapperArguments.end(), targetArguments.begin(), targetArguments.end());
+
+        auto launched = StartAppContainerProcess(
+            wrapperPath, wrapperArguments, workDirectory, runtimePath,
+            tccLibraryDirectory, appContainerSid, job.get());
+
+        auto waitResult = WaitAndCollect(launched, job.get(), RUN_TIMEOUT_SECONDS * 1000 + 1500);
+        const std::string status = ReadTextFile(statusPath);
+        const std::string stdoutText = ReadTextFile(stdoutPath);
+        const std::string stderrText = ReadTextFile(stderrPath);
+
+        const bool timedOut = waitResult.timedOut ||
+            StatusValue(status, "TIMED_OUT", 0) != 0 ||
+            StatusValue(status, "SPAWN_ERROR", 0) != 0;
+        const long long exitCode = StatusValue(status, "EXIT_CODE",
+            StatusValue(status, "SPAWN_ERROR", waitResult.exitCode));
+        const long long duration = static_cast<long long>(GetTickCount64() - overallStarted);
+        const bool truncated = StatusValue(status, "OUTPUT_TRUNCATED", 0) != 0;
+        const bool ok = !timedOut && exitCode == 0 && waitResult.exitCode == 0;
+
+        PrintRunJson(ok, timedOut, exitCode, stdoutText, stderrText, duration, truncated);
+
+        DeleteAppContainerProfile(profileName.c_str());
+        profileCreated = false;
+        FreeSid(appContainerSid);
+        appContainerSid = nullptr;
+
+        std::error_code cleanupError;
+        std::filesystem::remove_all(root, cleanupError);
+        if (cleanupError)
+            std::cerr << "Warning: temporary sandbox workspace cleanup failed.\n";
+        return 0;
+    } catch (const std::exception& error) {
+        if (profileCreated && appContainerSid) {
+            // Profile name is deterministic only inside this scope; delete is also attempted
+            // by the normal path before returning.
+            FreeSid(appContainerSid);
+        }
+        if (!root.empty()) {
+            std::error_code cleanupError;
+            std::filesystem::remove_all(root, cleanupError);
+        }
+        PrintRunJson(false, false, -1, "", error.what(),
+            static_cast<long long>(GetTickCount64() - overallStarted), false);
+        return 0;
+    }
+}
 
 void ConfigureJob(HANDLE job, bool compilerMode = false) {
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
@@ -893,7 +1253,9 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (argc == 6 && std::wstring(argv[1]) == L"--runtime-test")
             return RunPackagedRuntimes(argv[2], argv[3], argv[4], argv[5]);
-        std::wcerr << L"Usage: nyxlearn_sandbox_probe.exe --self-test | --prepare-runtime-root PATH | --runtime-test PYTHON NODE TCC TCC_LIBRARY_DIRECTORY\n";
+        if (argc == 8 && std::wstring(argv[1]) == L"--run-once")
+            return RunOneProgram(argv[2], argv[3], argv[4], argv[5], argv[6], argv[7]);
+        std::wcerr << L"Usage: nyxlearn-native-runner.exe --run-once LANGUAGE CODE_FILE PYTHON NODE TCC TCC_LIBRARY_DIR | --self-test | --prepare-runtime-root PATH | --runtime-test PYTHON NODE TCC TCC_LIBRARY_DIRECTORY\n";
         return 64;
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << "\n";
