@@ -618,9 +618,25 @@ void RequireSuccessfulRun(const std::wstring& executable,
     Handle job(CreateJobObjectW(nullptr, nullptr));
     if (!job) throw std::runtime_error("CreateJobObject failed");
     ConfigureJob(job.get(), compilerMode);
-    auto process = StartAppContainerProcess(executable, arguments, workspace, runtimePath, appContainerSid, job.get());
+    LaunchedProcess process = [&]() -> LaunchedProcess {
+        try {
+            return StartAppContainerProcess(executable, arguments, workspace,
+                runtimePath, appContainerSid, job.get());
+        } catch (const std::exception& error) {
+            if (!resultPath.empty()) {
+                const std::string diagnostic =
+                    std::string("AppContainer process creation failed: ") + error.what();
+                try { WriteTextFile(resultPath, diagnostic); } catch (...) {}
+                std::cerr << diagnostic << "\\n";
+            }
+            throw;
+        }
+    }();
     auto result = WaitAndCollect(process, job.get(), timeoutMs);
     result.output = resultPath.empty() ? std::string{} : ReadTextFile(resultPath);
+    if (!resultPath.empty() && result.output.empty()) {
+        result.output = "No diagnostic output file was produced by the child process.";
+    }
     if (result.timedOut || result.exitCode != 0 ||
         (!expected.empty() && result.output.find(expected) == std::string::npos)) {
         std::cerr << "timed_out=" << result.timedOut << " exit_code=" << result.exitCode << "\n";
@@ -828,9 +844,17 @@ int wmain(int argc, wchar_t** argv) {
                 static_cast<unsigned short>(std::wcstoul(argv[3], nullptr, 10)), argv[4]);
         }
         if (argc >= 4 && std::wstring(argv[1]) == L"--capture") {
-            std::vector<std::wstring> commandArguments;
-            for (int i = 4; i < argc; ++i) commandArguments.emplace_back(argv[i]);
-            return RunCapturedProcess(argv[2], argv[3], commandArguments, 80000);
+            try {
+                std::vector<std::wstring> commandArguments;
+                for (int i = 4; i < argc; ++i) commandArguments.emplace_back(argv[i]);
+                return RunCapturedProcess(argv[2], argv[3], commandArguments, 80000);
+            } catch (const std::exception& error) {
+                const std::string diagnostic =
+                    std::string("Capture wrapper exception: ") + error.what();
+                try { WriteTextFile(argv[2], diagnostic); } catch (...) {}
+                std::cerr << diagnostic << "\\n";
+                return 1;
+            }
         }
         if (argc == 2 && std::wstring(argv[1]) == L"--child-sleep") {
             Sleep(60000);
