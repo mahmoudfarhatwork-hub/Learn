@@ -3,7 +3,7 @@ project(nyxlearn_windows_sandbox_probe LANGUAGES CXX)
 
 add_executable(nyxlearn_sandbox_probe native_sandbox_probe.cpp)
 target_compile_features(nyxlearn_sandbox_probe PRIVATE cxx_std_17)
-target_compile_definitions(nyxlearn_sandbox_probe PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_definitions(nyxlearn_sandbox_probe PRIVATE UNICODE _UNICODE)
 target_link_libraries(nyxlearn_sandbox_probe PRIVATE userenv advapi32 aclapi ws2_32)
 
 if(MSVC)
