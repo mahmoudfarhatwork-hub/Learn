@@ -217,7 +217,7 @@ jobs:
 
           # Install the exact MSYS2 UCRT64 package pinned by runtime-candidates.json.
           $tccPackageName = 'mingw-w64-ucrt-x86_64-tcc-0.9.27.r1485.g79ba9908-1-any.pkg.tar.zst'
-          $tccPackageUrl = "https://mirror.msys2.org/mingw/ucrt64/$tccPackageName"
+          $tccPackageUrl = "https://repo.msys2.org/mingw/ucrt64/$tccPackageName"
           $tccPackageSha256 = '8d36a43146ef9e48b437d4d645192eeeeceba010639a80ac210b00971381e264'
           $tccPackage = Join-Path $downloadRoot $tccPackageName
           Invoke-WebRequest -Uri $tccPackageUrl -OutFile $tccPackage
