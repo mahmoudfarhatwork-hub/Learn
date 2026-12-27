@@ -4,12 +4,15 @@
 #include <windows.h>
 #include <userenv.h>
 #include <aclapi.h>
+#include <sddl.h>
 
 #include <algorithm>
-#include <iostream>
-#include <string>
-#include <stdexcept>
 #include <cwchar>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #pragma comment(lib, "userenv.lib")
@@ -18,7 +21,6 @@
 #pragma comment(lib, "ws2_32.lib")
 
 namespace {
-
 class Handle {
 public:
     Handle() = default;
@@ -75,8 +77,12 @@ std::wstring MakeTempDirectory() {
     return uniquePath;
 }
 
-void GrantAppContainerReadExecute(const std::wstring& path, PSID appContainerSid,
-                                  bool inheritToChildren) {
+void EnsureDirectory(const std::wstring& path) {
+    if (!CreateDirectoryW(path.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS)
+        throw std::runtime_error("Could not create sandbox workspace directory");
+}
+
+void GrantSidAccess(const std::wstring& path, PSID sid, DWORD permissions, bool inheritToChildren) {
     PACL oldDacl = nullptr;
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     DWORD status = GetNamedSecurityInfoW(
@@ -85,12 +91,12 @@ void GrantAppContainerReadExecute(const std::wstring& path, PSID appContainerSid
     if (status != ERROR_SUCCESS) throw std::runtime_error("GetNamedSecurityInfoW failed");
 
     EXPLICIT_ACCESSW access{};
-    access.grfAccessPermissions = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
+    access.grfAccessPermissions = permissions;
     access.grfAccessMode = GRANT_ACCESS;
     access.grfInheritance = inheritToChildren
         ? (CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE)
         : NO_INHERITANCE;
-    BuildTrusteeWithSidW(&access.Trustee, appContainerSid);
+    BuildTrusteeWithSidW(&access.Trustee, sid);
 
     PACL newDacl = nullptr;
     status = SetEntriesInAclW(1, &access, oldDacl, &newDacl);
@@ -101,7 +107,30 @@ void GrantAppContainerReadExecute(const std::wstring& path, PSID appContainerSid
     }
     if (newDacl) LocalFree(newDacl);
     if (descriptor) LocalFree(descriptor);
-    if (status != ERROR_SUCCESS) throw std::runtime_error("Could not grant AppContainer access");
+    if (status != ERROR_SUCCESS) throw std::runtime_error("Could not update access control list");
+}
+
+void PrepareRuntimeRoot(const std::wstring& path) {
+    DWORD attributes = GetFileAttributesW(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        if (!CreateDirectoryW(path.c_str(), nullptr))
+            throw std::runtime_error("Could not create runtime staging directory");
+        attributes = GetFileAttributesW(path.c_str());
+    }
+    if ((attributes & FILE_ATTRIBUTE_DIRECTORY) == 0)
+        throw std::runtime_error("Runtime staging path is not a directory");
+
+    PSID allPackagesSid = nullptr;
+    if (!ConvertStringSidToSidW(L"S-1-15-2-1", &allPackagesSid))
+        throw std::runtime_error("Could not resolve ALL APPLICATION PACKAGES SID");
+    try {
+        GrantSidAccess(path, allPackagesSid, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE, true);
+    } catch (...) {
+        LocalFree(allPackagesSid);
+        throw;
+    }
+    LocalFree(allPackagesSid);
+    std::wcout << L"RUNTIME_ROOT_ACL=READY\n";
 }
 
 PSID CreateProbeProfile(const std::wstring& name) {
@@ -111,36 +140,96 @@ PSID CreateProbeProfile(const std::wstring& name) {
         L"Temporary no-capability AppContainer used by automated tests",
         nullptr, 0, &sid);
     if (FAILED(hr)) {
-        if (hr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)) {
+        if (hr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS))
             hr = DeriveAppContainerSidFromAppContainerName(name.c_str(), &sid);
-        }
         if (FAILED(hr)) throw std::runtime_error("Create/derive AppContainer profile failed");
     }
     return sid;
 }
 
-void ConfigureJob(HANDLE job) {
+void GrantWorkspaceAccess(const std::wstring& workspace, PSID appContainerSid) {
+    GrantSidAccess(workspace, appContainerSid,
+        FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE, true);
+}
+
+std::vector<wchar_t> BuildRestrictedEnvironment(
+    const std::wstring& workspace, const std::wstring& runtimePath) {
+    wchar_t windowsDirectory[MAX_PATH + 1]{};
+    UINT windowsLength = GetWindowsDirectoryW(windowsDirectory, MAX_PATH);
+    if (windowsLength == 0 || windowsLength >= MAX_PATH)
+        throw std::runtime_error("GetWindowsDirectoryW failed");
+
+    wchar_t systemDirectory[MAX_PATH + 1]{};
+    UINT systemLength = GetSystemDirectoryW(systemDirectory, MAX_PATH);
+    if (systemLength == 0 || systemLength >= MAX_PATH)
+        throw std::runtime_error("GetSystemDirectoryW failed");
+
+    const std::wstring temp = workspace + L"\\temp";
+    const std::wstring appData = workspace + L"\\appdata";
+    const std::wstring localAppData = workspace + L"\\localappdata";
+    const std::wstring profile = workspace + L"\\profile";
+    const std::wstring zigLocal = workspace + L"\\zig-local";
+    const std::wstring zigGlobal = workspace + L"\\zig-global";
+    for (const auto& directory : { temp, appData, localAppData, profile, zigLocal, zigGlobal })
+        EnsureDirectory(directory);
+
+    std::vector<std::pair<std::wstring, std::wstring>> variables = {
+        { L"APPDATA", appData },
+        { L"LOCALAPPDATA", localAppData },
+        { L"PATH", runtimePath + L";" + systemDirectory },
+        { L"SystemRoot", windowsDirectory },
+        { L"TEMP", temp },
+        { L"TMP", temp },
+        { L"USERPROFILE", profile },
+        { L"WINDIR", windowsDirectory },
+        { L"ZIG_GLOBAL_CACHE_DIR", zigGlobal },
+        { L"ZIG_LOCAL_CACHE_DIR", zigLocal },
+    };
+    std::sort(variables.begin(), variables.end(), [](const auto& left, const auto& right) {
+        return _wcsicmp(left.first.c_str(), right.first.c_str()) < 0;
+    });
+
+    std::vector<wchar_t> block;
+    for (const auto& item : variables) {
+        block.insert(block.end(), item.first.begin(), item.first.end());
+        block.push_back(L'=');
+        block.insert(block.end(), item.second.begin(), item.second.end());
+        block.push_back(L'\0');
+    }
+    block.push_back(L'\0');
+    return block;
+}
+
+void WriteTextFile(const std::wstring& path, const std::string& contents) {
+    Handle file(CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
+        CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!file) throw std::runtime_error("Could not create sandbox test source file");
+    DWORD written = 0;
+    if (!WriteFile(file.get(), contents.data(), static_cast<DWORD>(contents.size()),
+                   &written, nullptr) || written != contents.size())
+        throw std::runtime_error("Could not write sandbox test source file");
+}
+
+void ConfigureJob(HANDLE job, bool compilerMode = false) {
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
     limits.BasicLimitInformation.LimitFlags =
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
         JOB_OBJECT_LIMIT_ACTIVE_PROCESS |
         JOB_OBJECT_LIMIT_PROCESS_MEMORY |
         JOB_OBJECT_LIMIT_JOB_MEMORY;
-    limits.BasicLimitInformation.ActiveProcessLimit = 8;
-    limits.ProcessMemoryLimit = 128ull * 1024ull * 1024ull;
-    limits.JobMemoryLimit = 256ull * 1024ull * 1024ull;
-    if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation,
-                                 &limits, sizeof(limits))) {
+    limits.BasicLimitInformation.ActiveProcessLimit = compilerMode ? 64 : 8;
+    limits.ProcessMemoryLimit = compilerMode
+        ? 1536ull * 1024ull * 1024ull : 256ull * 1024ull * 1024ull;
+    limits.JobMemoryLimit = compilerMode
+        ? 3072ull * 1024ull * 1024ull : 512ull * 1024ull * 1024ull;
+    if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
         throw std::runtime_error("Could not set Job Object memory/process limits");
-    }
 
     JOBOBJECT_CPU_RATE_CONTROL_INFORMATION cpu{};
     cpu.ControlFlags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP;
-    cpu.CpuRate = 2000; // 20% of one logical processor.
-    if (!SetInformationJobObject(job, JobObjectCpuRateControlInformation,
-                                 &cpu, sizeof(cpu))) {
+    cpu.CpuRate = compilerMode ? 7500 : 3000;
+    if (!SetInformationJobObject(job, JobObjectCpuRateControlInformation, &cpu, sizeof(cpu)))
         throw std::runtime_error("Could not set Job Object CPU limit");
-    }
 }
 
 struct LaunchedProcess {
@@ -153,9 +242,9 @@ LaunchedProcess StartAppContainerProcess(
     const std::wstring& executable,
     const std::vector<std::wstring>& arguments,
     const std::wstring& workingDirectory,
+    const std::wstring& runtimePath,
     PSID appContainerSid,
     HANDLE job) {
-
     SECURITY_ATTRIBUTES inheritable{};
     inheritable.nLength = sizeof(inheritable);
     inheritable.bInheritHandle = TRUE;
@@ -169,8 +258,9 @@ LaunchedProcess StartAppContainerProcess(
     if (!SetHandleInformation(outputRead.get(), HANDLE_FLAG_INHERIT, 0))
         throw std::runtime_error("SetHandleInformation failed");
 
-    Handle nullInput(CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                 &inheritable, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    Handle nullInput(CreateFileW(L"NUL", GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, &inheritable, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL, nullptr));
     if (!nullInput) throw std::runtime_error("Could not open NUL stdin");
 
     SIZE_T attributeBytes = 0;
@@ -184,17 +274,15 @@ LaunchedProcess StartAppContainerProcess(
     capabilities.AppContainerSid = appContainerSid;
     capabilities.CapabilityCount = 0;
     capabilities.Capabilities = nullptr;
-
     HANDLE inheritedHandles[] = { nullInput.get(), outputWrite.get() };
-    bool attributesReady = false;
+
     if (!UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-                                   &capabilities, sizeof(capabilities), nullptr, nullptr) ||
+            &capabilities, sizeof(capabilities), nullptr, nullptr) ||
         !UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                                   inheritedHandles, sizeof(inheritedHandles), nullptr, nullptr)) {
+            inheritedHandles, sizeof(inheritedHandles), nullptr, nullptr)) {
         DeleteProcThreadAttributeList(attributes);
         throw std::runtime_error("UpdateProcThreadAttribute failed");
     }
-    attributesReady = true;
 
     STARTUPINFOEXW startup{};
     startup.StartupInfo.cb = sizeof(startup);
@@ -211,15 +299,16 @@ LaunchedProcess StartAppContainerProcess(
     }
     std::vector<wchar_t> mutableCommand(commandLine.begin(), commandLine.end());
     mutableCommand.push_back(L'\0');
+    auto environment = BuildRestrictedEnvironment(workingDirectory, runtimePath);
 
     PROCESS_INFORMATION processInfo{};
     const BOOL created = CreateProcessW(
         executable.c_str(), mutableCommand.data(), nullptr, nullptr, TRUE,
-        EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW,
-        nullptr, workingDirectory.c_str(),
+        EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+        environment.data(), workingDirectory.c_str(),
         reinterpret_cast<LPSTARTUPINFOW>(&startup), &processInfo);
 
-    if (attributesReady) DeleteProcThreadAttributeList(attributes);
+    DeleteProcThreadAttributeList(attributes);
     if (!created) throw std::runtime_error("CreateProcessW in AppContainer failed");
 
     Handle process(processInfo.hProcess);
@@ -239,17 +328,37 @@ LaunchedProcess StartAppContainerProcess(
     return { std::move(process), std::move(thread), std::move(outputRead) };
 }
 
-std::string ReadAll(HANDLE pipe) {
+struct RunResult {
+    DWORD exitCode = STILL_ACTIVE;
+    bool timedOut = false;
     std::string output;
-    char buffer[1024];
-    DWORD read = 0;
-    while (ReadFile(pipe, buffer, sizeof(buffer), &read, nullptr) && read > 0) {
-        if (output.size() < 8192) {
-            const size_t keep = std::min<size_t>(read, 8192 - output.size());
-            output.append(buffer, keep);
+};
+
+RunResult WaitAndCollect(LaunchedProcess& launched, HANDLE job, DWORD timeoutMs) {
+    RunResult result;
+    std::thread reader([&result, pipe = launched.output.get()] {
+        char buffer[2048];
+        DWORD bytesRead = 0;
+        while (ReadFile(pipe, buffer, sizeof(buffer), &bytesRead, nullptr) && bytesRead > 0) {
+            const size_t remaining = result.output.size() < 8192 ? 8192 - result.output.size() : 0;
+            if (remaining) result.output.append(buffer, std::min<size_t>(bytesRead, remaining));
         }
+    });
+
+    const DWORD wait = WaitForSingleObject(launched.process.get(), timeoutMs);
+    if (wait == WAIT_TIMEOUT) {
+        result.timedOut = true;
+        TerminateJobObject(job, ERROR_TIMEOUT);
+        WaitForSingleObject(launched.process.get(), 3000);
+    } else if (wait != WAIT_OBJECT_0) {
+        TerminateJobObject(job, ERROR_PROCESS_ABORTED);
     }
-    return output;
+    // Kill any detached descendants that remain in the job when the leader exits.
+    TerminateJobObject(job, ERROR_PROCESS_ABORTED);
+    reader.join();
+    if (!GetExitCodeProcess(launched.process.get(), &result.exitCode))
+        throw std::runtime_error("GetExitCodeProcess failed");
+    return result;
 }
 
 SOCKET StartLoopbackListener(unsigned short& port) {
@@ -283,7 +392,7 @@ int ChildProbe(const wchar_t* sentinelPath, unsigned short port) {
     }
 
     HANDLE file = CreateFileW(sentinelPath, GENERIC_READ, FILE_SHARE_READ,
-                              nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     const bool fileBlocked = file == INVALID_HANDLE_VALUE;
     const DWORD fileError = fileBlocked ? GetLastError() : ERROR_SUCCESS;
     if (!fileBlocked) CloseHandle(file);
@@ -317,17 +426,49 @@ int ChildProbe(const wchar_t* sentinelPath, unsigned short port) {
     DWORD written = 0;
     WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), result.data(),
               static_cast<DWORD>(result.size()), &written, nullptr);
-
     return (isAppContainer && fileBlocked && fileError == ERROR_ACCESS_DENIED && networkBlocked) ? 0 : 2;
 }
 
-int RunSelfTest() {
+std::wstring ParentDirectory(const std::wstring& executable) {
+    const size_t slash = executable.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) throw std::runtime_error("Runtime executable path has no parent");
+    return executable.substr(0, slash);
+}
+
+std::wstring JoinPath(const std::wstring& left, const std::wstring& right) {
+    if (left.empty()) return right;
+    return left + L";" + right;
+}
+
+void RequireSuccessfulRun(const std::wstring& executable,
+    const std::vector<std::wstring>& arguments,
+    const std::wstring& workspace,
+    const std::wstring& runtimePath,
+    PSID appContainerSid,
+    DWORD timeoutMs,
+    const std::string& expected,
+    bool compilerMode = false) {
+    Handle job(CreateJobObjectW(nullptr, nullptr));
+    if (!job) throw std::runtime_error("CreateJobObject failed");
+    ConfigureJob(job.get(), compilerMode);
+    auto process = StartAppContainerProcess(executable, arguments, workspace, runtimePath, appContainerSid, job.get());
+    auto result = WaitAndCollect(process, job.get(), timeoutMs);
+    if (result.timedOut || result.exitCode != 0 || result.output.find(expected) == std::string::npos) {
+        std::cerr << result.output;
+        throw std::runtime_error("Runtime probe failed for executable: " +
+            std::string(executable.begin(), executable.end()));
+    }
+    std::cout << expected << "\n";
+}
+
+int RunPrimitiveSelfTest() {
     WSADATA winsock{};
     if (WSAStartup(MAKEWORD(2, 2), &winsock) != 0)
         throw std::runtime_error("WSAStartup failed");
 
     const std::wstring root = MakeTempDirectory();
     const std::wstring runtimeDirectory = root + L"\\runtime";
+    const std::wstring workspace = root + L"\\workspace";
     const std::wstring executable = runtimeDirectory + L"\\nyxlearn_sandbox_probe.exe";
     const std::wstring sentinel = root + L"\\private-sentinel.txt";
     const std::wstring profileName = L"NyxLearnProbe-" +
@@ -337,16 +478,16 @@ int RunSelfTest() {
     SOCKET listener = INVALID_SOCKET;
     bool profileCreated = false;
     try {
-        if (!CreateDirectoryW(runtimeDirectory.c_str(), nullptr))
-            throw std::runtime_error("Could not create runtime directory");
-        HANDLE sentinelFile = CreateFileW(sentinel.c_str(), GENERIC_WRITE, 0, nullptr,
-                                          CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (sentinelFile == INVALID_HANDLE_VALUE)
-            throw std::runtime_error("Could not create filesystem sentinel");
+        EnsureDirectory(runtimeDirectory);
+        EnsureDirectory(workspace);
+        Handle sentinelFile(CreateFileW(sentinel.c_str(), GENERIC_WRITE, 0, nullptr,
+            CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+        if (!sentinelFile) throw std::runtime_error("Could not create filesystem sentinel");
         const char secret[] = "not for the AppContainer";
         DWORD written = 0;
-        WriteFile(sentinelFile, secret, sizeof(secret), &written, nullptr);
-        CloseHandle(sentinelFile);
+        if (!WriteFile(sentinelFile.get(), secret, sizeof(secret), &written, nullptr))
+            throw std::runtime_error("Could not write filesystem sentinel");
+        sentinelFile.reset();
 
         wchar_t currentExecutable[MAX_PATH + 1]{};
         const DWORD executableLength = GetModuleFileNameW(nullptr, currentExecutable, MAX_PATH);
@@ -359,6 +500,7 @@ int RunSelfTest() {
         profileCreated = true;
         GrantAppContainerReadExecute(runtimeDirectory, appContainerSid, true);
         GrantAppContainerReadExecute(executable, appContainerSid, false);
+        GrantWorkspaceAccess(workspace, appContainerSid);
 
         unsigned short port = 0;
         listener = StartLoopbackListener(port);
@@ -369,35 +511,27 @@ int RunSelfTest() {
 
         auto process = StartAppContainerProcess(
             executable, { L"--child-probe", sentinel, std::to_wstring(port) },
-            runtimeDirectory, appContainerSid, job.get());
-        const DWORD wait = WaitForSingleObject(process.process.get(), 7000);
-        if (wait == WAIT_TIMEOUT) {
-            TerminateJobObject(job.get(), ERROR_TIMEOUT);
-            throw std::runtime_error("Sandbox child exceeded the 7-second probe timeout");
-        }
-        if (wait != WAIT_OBJECT_0) throw std::runtime_error("WaitForSingleObject failed");
-        const std::string output = ReadAll(process.output.get());
-        DWORD exitCode = 0;
-        if (!GetExitCodeProcess(process.process.get(), &exitCode))
-            throw std::runtime_error("GetExitCodeProcess failed");
-        if (exitCode != 0 || output.find("APPCONTAINER=1") == std::string::npos ||
-            output.find("FILE_BLOCKED=1") == std::string::npos ||
-            output.find("FILE_ERROR=5\n") == std::string::npos ||
-            output.find("LOOPBACK_BLOCKED=1") == std::string::npos) {
-            std::cerr << output;
+            workspace, runtimeDirectory, appContainerSid, job.get());
+        auto result = WaitAndCollect(process, job.get(), 7000);
+        if (result.timedOut || result.exitCode != 0 ||
+            result.output.find("APPCONTAINER=1") == std::string::npos ||
+            result.output.find("FILE_BLOCKED=1") == std::string::npos ||
+            result.output.find("FILE_ERROR=5\n") == std::string::npos ||
+            result.output.find("LOOPBACK_BLOCKED=1") == std::string::npos) {
+            std::cerr << result.output;
             throw std::runtime_error("AppContainer filesystem/network restrictions were not proven");
         }
-        std::cout << output;
+        std::cout << result.output;
 
         Handle killJob(CreateJobObjectW(nullptr, nullptr));
         if (!killJob) throw std::runtime_error("CreateJobObject for kill test failed");
         ConfigureJob(killJob.get());
         auto sleeper = StartAppContainerProcess(
-            executable, { L"--child-sleep" }, runtimeDirectory, appContainerSid, killJob.get());
+            executable, { L"--child-sleep" }, workspace, runtimeDirectory,
+            appContainerSid, killJob.get());
         Sleep(250);
-        killJob.reset(); // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE must terminate the process.
-        const DWORD killed = WaitForSingleObject(sleeper.process.get(), 3000);
-        if (killed != WAIT_OBJECT_0)
+        killJob.reset();
+        if (WaitForSingleObject(sleeper.process.get(), 3000) != WAIT_OBJECT_0)
             throw std::runtime_error("Closing the Job Object did not terminate the sandbox process tree");
         std::cout << "JOB_KILL_ON_CLOSE=1\n";
 
@@ -408,10 +542,11 @@ int RunSelfTest() {
         appContainerSid = nullptr;
         DeleteFileW(sentinel.c_str());
         DeleteFileW(executable.c_str());
+        RemoveDirectoryW(workspace.c_str());
         RemoveDirectoryW(runtimeDirectory.c_str());
         RemoveDirectoryW(root.c_str());
         WSACleanup();
-        std::cout << "WINDOWS_APPContainer_JOB_PROBE=PASS\n";
+        std::cout << "WINDOWS_APPCONTAINER_JOB_PRIMITIVES=PASS\n";
         return 0;
     } catch (...) {
         if (listener != INVALID_SOCKET) closesocket(listener);
@@ -422,6 +557,72 @@ int RunSelfTest() {
     }
 }
 
+int RunPackagedRuntimes(const std::wstring& pythonExe,
+    const std::wstring& nodeExe, const std::wstring& zigExe) {
+    const std::wstring root = MakeTempDirectory();
+    const std::wstring workspace = root + L"\\workspace";
+    EnsureDirectory(workspace);
+
+    const std::wstring pythonDirectory = ParentDirectory(pythonExe);
+    const std::wstring nodeDirectory = ParentDirectory(nodeExe);
+    const std::wstring zigDirectory = ParentDirectory(zigExe);
+    const std::wstring systemDirectory = [] {
+        wchar_t path[MAX_PATH + 1]{};
+        UINT length = GetSystemDirectoryW(path, MAX_PATH);
+        if (length == 0 || length >= MAX_PATH) throw std::runtime_error("GetSystemDirectoryW failed");
+        return std::wstring(path);
+    }();
+
+    const std::wstring runtimePath = JoinPath(
+        JoinPath(JoinPath(pythonDirectory, nodeDirectory), zigDirectory), systemDirectory);
+    const std::wstring profileName = L"NyxLearnRuntimeProbe-" +
+        std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
+
+    PSID appContainerSid = nullptr;
+    bool profileCreated = false;
+    try {
+        appContainerSid = CreateProbeProfile(profileName);
+        profileCreated = true;
+
+        DWORD attrs = GetFileAttributesW(root.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0)
+            throw std::runtime_error("Sandbox workspace root unavailable");
+        GrantWorkspaceAccess(workspace, appContainerSid);
+
+        RequireSuccessfulRun(pythonExe, { L"-I", L"-B", L"-c", L"print('NYX_PYTHON_OK')" },
+            workspace, runtimePath, appContainerSid, 20000, "NYX_PYTHON_OK");
+        RequireSuccessfulRun(nodeExe, { L"-e", L"console.log('NYX_NODE_OK')" },
+            workspace, runtimePath, appContainerSid, 20000, "NYX_NODE_OK");
+
+        const std::wstring source = workspace + L"\\nyx_c_probe.c";
+        const std::wstring output = workspace + L"\\nyx_c_probe.exe";
+        WriteTextFile(source, "#include <stdio.h>\nint main(void) { puts(\"NYX_C_OK\"); return 0; }\n");
+        RequireSuccessfulRun(zigExe, { L"cc", L"-target", L"x86_64-windows-gnu",
+            L"-O1", L"-o", output, source },
+            workspace, runtimePath, appContainerSid, 90000, "", true);
+        RequireSuccessfulRun(output, {}, workspace, runtimePath, appContainerSid, 15000, "NYX_C_OK");
+
+        DeleteAppContainerProfile(profileName.c_str());
+        FreeSid(appContainerSid);
+        appContainerSid = nullptr;
+        DeleteFileW(source.c_str());
+        DeleteFileW(output.c_str());
+        RemoveDirectoryW((workspace + L"\\temp").c_str());
+        RemoveDirectoryW((workspace + L"\\appdata").c_str());
+        RemoveDirectoryW((workspace + L"\\localappdata").c_str());
+        RemoveDirectoryW((workspace + L"\\profile").c_str());
+        RemoveDirectoryW((workspace + L"\\zig-local").c_str());
+        RemoveDirectoryW((workspace + L"\\zig-global").c_str());
+        RemoveDirectoryW(workspace.c_str());
+        RemoveDirectoryW(root.c_str());
+        std::cout << "WINDOWS_APPCONTAINER_PYTHON_NODE_C=PASS\n";
+        return 0;
+    } catch (...) {
+        if (profileCreated) DeleteAppContainerProfile(profileName.c_str());
+        if (appContainerSid) FreeSid(appContainerSid);
+        throw;
+    }
+}
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -434,8 +635,14 @@ int wmain(int argc, wchar_t** argv) {
             Sleep(60000);
             return 0;
         }
-        if (argc == 2 && std::wstring(argv[1]) == L"--self-test") return RunSelfTest();
-        std::wcerr << L"Usage: nyxlearn_sandbox_probe.exe --self-test\n";
+        if (argc == 2 && std::wstring(argv[1]) == L"--self-test") return RunPrimitiveSelfTest();
+        if (argc == 2 && std::wstring(argv[1]) == L"--prepare-runtime-root") {
+            PrepareRuntimeRoot(argv[2]);
+            return 0;
+        }
+        if (argc == 5 && std::wstring(argv[1]) == L"--runtime-test")
+            return RunPackagedRuntimes(argv[2], argv[3], argv[4]);
+        std::wcerr << L"Usage: nyxlearn_sandbox_probe.exe --self-test | --prepare-runtime-root PATH | --runtime-test PYTHON NODE ZIG\n";
         return 64;
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << "\n";
