@@ -223,6 +223,23 @@ void WriteTextFile(const std::wstring& path, const std::string& contents) {
         throw std::runtime_error("Could not write sandbox test source file");
 }
 
+
+std::string ReadTextFile(const std::wstring& path) {
+    Handle file(CreateFileW(path.c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!file) return {};
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(file.get(), &size) || size.QuadPart < 0 || size.QuadPart > 8192)
+        return {};
+    std::string contents(static_cast<size_t>(size.QuadPart), '\\0');
+    DWORD read = 0;
+    if (!contents.empty() && (!ReadFile(file.get(), contents.data(),
+            static_cast<DWORD>(contents.size()), &read, nullptr) ||
+            read != static_cast<DWORD>(contents.size()))) return {};
+    return contents;
+}
+
 void ConfigureJob(HANDLE job, bool compilerMode = false) {
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
     limits.BasicLimitInformation.LimitFlags =
@@ -248,7 +265,6 @@ void ConfigureJob(HANDLE job, bool compilerMode = false) {
 struct LaunchedProcess {
     Handle process;
     Handle thread;
-    Handle output;
 };
 
 LaunchedProcess StartAppContainerProcess(
@@ -258,51 +274,28 @@ LaunchedProcess StartAppContainerProcess(
     const std::wstring& runtimePath,
     PSID appContainerSid,
     HANDLE job) {
-    SECURITY_ATTRIBUTES inheritable{};
-    inheritable.nLength = sizeof(inheritable);
-    inheritable.bInheritHandle = TRUE;
-
-    HANDLE readRaw = nullptr;
-    HANDLE writeRaw = nullptr;
-    if (!CreatePipe(&readRaw, &writeRaw, &inheritable, 0))
-        throw std::runtime_error("CreatePipe failed");
-    Handle outputRead(readRaw);
-    Handle outputWrite(writeRaw);
-    if (!SetHandleInformation(outputRead.get(), HANDLE_FLAG_INHERIT, 0))
-        throw std::runtime_error("SetHandleInformation failed");
-
-    Handle nullInput(CreateFileW(L"NUL", GENERIC_READ,
-        FILE_SHARE_READ | FILE_SHARE_WRITE, &inheritable, OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL, nullptr));
-    if (!nullInput) throw std::runtime_error("Could not open NUL stdin");
-
     SIZE_T attributeBytes = 0;
-    InitializeProcThreadAttributeList(nullptr, 2, 0, &attributeBytes);
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &attributeBytes);
     std::vector<unsigned char> attributeStorage(attributeBytes);
     auto* attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributeStorage.data());
-    if (!InitializeProcThreadAttributeList(attributes, 2, 0, &attributeBytes))
+    if (!InitializeProcThreadAttributeList(attributes, 1, 0, &attributeBytes))
         throw std::runtime_error("InitializeProcThreadAttributeList failed");
 
     SECURITY_CAPABILITIES capabilities{};
     capabilities.AppContainerSid = appContainerSid;
     capabilities.CapabilityCount = 0;
     capabilities.Capabilities = nullptr;
-    HANDLE inheritedHandles[] = { nullInput.get(), outputWrite.get() };
-
+    capabilities.Reserved = 0;
     if (!UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-            &capabilities, sizeof(capabilities), nullptr, nullptr) ||
-        !UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-            inheritedHandles, sizeof(inheritedHandles), nullptr, nullptr)) {
+            &capabilities, sizeof(capabilities), nullptr, nullptr)) {
+        const DWORD error = GetLastError();
         DeleteProcThreadAttributeList(attributes);
-        throw std::runtime_error("UpdateProcThreadAttribute failed");
+        throw std::runtime_error("UpdateProcThreadAttribute SECURITY_CAPABILITIES failed: " +
+            std::to_string(error));
     }
 
     STARTUPINFOEXW startup{};
     startup.StartupInfo.cb = sizeof(startup);
-    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    startup.StartupInfo.hStdInput = nullInput.get();
-    startup.StartupInfo.hStdOutput = outputWrite.get();
-    startup.StartupInfo.hStdError = outputWrite.get();
     startup.lpAttributeList = attributes;
 
     std::wstring commandLine = QuoteArgument(executable);
@@ -311,34 +304,37 @@ LaunchedProcess StartAppContainerProcess(
         commandLine += QuoteArgument(argument);
     }
     std::vector<wchar_t> mutableCommand(commandLine.begin(), commandLine.end());
-    mutableCommand.push_back(L'\0');
+    mutableCommand.push_back(L'\\0');
     auto environment = BuildRestrictedEnvironment(workingDirectory, runtimePath);
 
     PROCESS_INFORMATION processInfo{};
     const BOOL created = CreateProcessW(
-        executable.c_str(), mutableCommand.data(), nullptr, nullptr, TRUE,
-        EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+        executable.c_str(), mutableCommand.data(), nullptr, nullptr, FALSE,
+        EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW |
+            CREATE_UNICODE_ENVIRONMENT,
         environment.data(), workingDirectory.c_str(),
         reinterpret_cast<LPSTARTUPINFOW>(&startup), &processInfo);
-
+    const DWORD createError = created ? ERROR_SUCCESS : GetLastError();
     DeleteProcThreadAttributeList(attributes);
-    if (!created) throw std::runtime_error("CreateProcessW in AppContainer failed");
+    if (!created) {
+        throw std::runtime_error("CreateProcessW in AppContainer failed: " +
+            std::to_string(createError));
+    }
 
     Handle process(processInfo.hProcess);
     Handle thread(processInfo.hThread);
-    outputWrite.reset();
-    nullInput.reset();
-
     if (!AssignProcessToJobObject(job, process.get())) {
+        const DWORD error = GetLastError();
         TerminateProcess(process.get(), ERROR_ACCESS_DENIED);
         WaitForSingleObject(process.get(), 2000);
-        throw std::runtime_error("AssignProcessToJobObject failed");
+        throw std::runtime_error("AssignProcessToJobObject failed: " + std::to_string(error));
     }
     if (ResumeThread(thread.get()) == static_cast<DWORD>(-1)) {
+        const DWORD error = GetLastError();
         TerminateJobObject(job, ERROR_PROCESS_ABORTED);
-        throw std::runtime_error("ResumeThread failed");
+        throw std::runtime_error("ResumeThread failed: " + std::to_string(error));
     }
-    return { std::move(process), std::move(thread), std::move(outputRead) };
+    return { std::move(process), std::move(thread) };
 }
 
 struct RunResult {
@@ -349,15 +345,6 @@ struct RunResult {
 
 RunResult WaitAndCollect(LaunchedProcess& launched, HANDLE job, DWORD timeoutMs) {
     RunResult result;
-    std::thread reader([&result, pipe = launched.output.get()] {
-        char buffer[2048];
-        DWORD bytesRead = 0;
-        while (ReadFile(pipe, buffer, sizeof(buffer), &bytesRead, nullptr) && bytesRead > 0) {
-            const size_t remaining = result.output.size() < 8192 ? 8192 - result.output.size() : 0;
-            if (remaining) result.output.append(buffer, std::min<size_t>(bytesRead, remaining));
-        }
-    });
-
     const DWORD wait = WaitForSingleObject(launched.process.get(), timeoutMs);
     if (wait == WAIT_TIMEOUT) {
         result.timedOut = true;
@@ -368,7 +355,6 @@ RunResult WaitAndCollect(LaunchedProcess& launched, HANDLE job, DWORD timeoutMs)
     }
     // Kill any detached descendants that remain in the job when the leader exits.
     TerminateJobObject(job, ERROR_PROCESS_ABORTED);
-    reader.join();
     if (!GetExitCodeProcess(launched.process.get(), &result.exitCode))
         throw std::runtime_error("GetExitCodeProcess failed");
     return result;
