@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "purpose": "Pinned x64 Windows runtime candidates for the NyxLearn self-contained runner proof of concept.",
+  "status": "evaluation-only; do not ship without compatibility, license-notice, signature, and security review",
+  "architecture": "windows-x64",
+  "runtimes": [
+    {
+      "id": "python",
+      "version": "3.15.3",
+      "distribution": "Windows embeddable package (64-bit)",
+      "archive": "python-3.15.3-embed-amd64.zip",
+      "url": "https://www.python.org/ftp/python/3.15.3/python-3.15.3-embed-amd64.zip",
+      "sha256": "7a81e95e5d28752c0a22b3eb6511738ce22749c78d58785bcd41678477b1be50",
+      "published_archive_size": "13.1 MB",
+      "license": "Python Software Foundation License",
+      "license_source": "https://docs.python.org/3.15/license.html",
+      "usage": "Packaged interpreter and standard library only. No pip or site packages are assumed.",
+      "notes": [
+        "The embeddable package is intended to be included in another application.",
+        "Keep the default python315._pth isolation file and review any path changes.",
+        "Verify the official Sigstore bundle and retain the release SBOM before shipping."
+      ]
+    },
+    {
+      "id": "node",
+      "version": "26.15.1",
+      "release_channel": "LTS",
+      "distribution": "Windows x64 binary ZIP",
+      "archive": "node-v26.15.1-win-x64.zip",
+      "url": "https://nodejs.org/dist/v26.15.1/node-v26.15.1-win-x64.zip",
+      "sha256": "d2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e",
+      "published_archive_size": "41 MB",
+      "license": "MIT plus bundled third-party component licenses",
+      "license_source": "https://github.com/nodejs/node/blob/main/LICENSE",
+      "usage": "JavaScript execution runtime. npm and Corepack are not needed for learner execution.",
+      "notes": [
+        "The current LTS release is selected rather than the older Node 22 line.",
+        "Retain all applicable third-party notices if any bundled libraries are shipped.",
+        "Verify the signed SHASUMS file and record its signer before shipping."
+      ]
+    },
+    {
+      "id": "tcc",
+      "version": "0.9.27.r1485.g79ba9908-1",
+      "distribution": "MSYS2 UCRT64 package",
+      "archive": "mingw-w64-ucrt-x86_64-tcc-0.9.27.r1485.g79ba9908-1-any.pkg.tar.zst",
+      "url": "https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-tcc-0.9.27.r1485.g79ba9908-1-any.pkg.tar.zst",
+      "sha256": "8d36a43146ef9e48b437d4d645192eeeeceba010639a80ac210b00971381e264",
+      "published_archive_size": "0.55 MB",
+      "installed_size": "1.95 MB",
+      "package_dependencies": [],
+      "license": "LGPL-2.0-or-later",
+      "license_source": "https://packages.msys2.org/packages/mingw-w64-ucrt-x86_64-tcc",
+      "usage": "Candidate C compiler via tcc.exe. Stage tcc.exe, libtcc.dll, lib/tcc, and the COPYING notice; set TCCDIR to the staged lib/tcc directory.",
+      "notes": [
+        "Pinned to the exact MSYS2 UCRT64 package archive and SHA-256 rather than relying on a floating package update.",
+        "CI should verify the archive hash and install the exact package into a temporary MSYS2 UCRT64 environment.",
+        "The proof must compile a C program and execute the resulting PE inside the same no-capability AppContainer and Job Object.",
+        "LGPL source, notices, relinking and redistribution obligations require release review before shipping.",
+        "The CI download uses the primary MSYS2 repository directly to avoid geo-redirect mirror challenge pages."
+      ]
+    }
+  ],
+  "release_requirements": [
+    "Verify each archive hash against its upstream release metadata.",
+    "Verify upstream signatures (Sigstore, PGP, minisign or MSYS2 package signatures as applicable).",
+    "Generate an SBOM for the exact extracted files that ship.",
+    "Bundle all required copyright and third-party license notices.",
+    "Review LGPL obligations for the exact TinyCC payload and retain the corresponding source/offer materials where required.",
+    "Run the packaged executables inside AppContainer with a minimal environment and Job Object limits.",
+    "Record archive size, extracted size, and final pruned installer contribution."
+  ]
+}

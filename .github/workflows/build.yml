@@ -1,0 +1,275 @@
+name: quality-and-build
+
+on:
+  push:
+    branches: [main, "feat/**", "fix/**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nyxlearn-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Content and application tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout SHA-256 Git repository
+        shell: bash
+        env:
+          SOURCE_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          SOURCE_REF: ${{ github.head_ref || github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${SOURCE_REPOSITORY}.git"
+          AUTH_HEADER="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\r\n')"
+          git -c "http.extraheader=AUTHORIZATION: basic ${AUTH_HEADER}" fetch --no-tags --depth=1 origin "$SOURCE_REF"
+          git checkout --detach FETCH_HEAD
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - run: python src/build.py
+      - run: python -m unittest discover -s tests -v
+      - run: npm run test:node
+
+  windows:
+    name: Windows portable build
+    runs-on: windows-latest
+    needs: quality
+    steps:
+      - name: Checkout SHA-256 Git repository
+        shell: bash
+        env:
+          SOURCE_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          SOURCE_REF: ${{ github.head_ref || github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${SOURCE_REPOSITORY}.git"
+          AUTH_HEADER="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\r\n')"
+          git -c "http.extraheader=AUTHORIZATION: basic ${AUTH_HEADER}" fetch --no-tags --depth=1 origin "$SOURCE_REF"
+          git checkout --detach FETCH_HEAD
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - run: npm install --no-audit --no-fund
+      - run: npm run win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nyxlearn-windows-portable
+          path: dist/*.exe
+          if-no-files-found: error
+
+  android:
+    name: Android debug APK
+    runs-on: ubuntu-latest
+    needs: quality
+    steps:
+      - name: Checkout SHA-256 Git repository
+        shell: bash
+        env:
+          SOURCE_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          SOURCE_REF: ${{ github.head_ref || github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${SOURCE_REPOSITORY}.git"
+          AUTH_HEADER="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\r\n')"
+          git -c "http.extraheader=AUTHORIZATION: basic ${AUTH_HEADER}" fetch --no-tags --depth=1 origin "$SOURCE_REF"
+          git checkout --detach FETCH_HEAD
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - run: npm install --no-audit --no-fund
+      - run: npm run build:web
+      - run: npx cap add android
+      - run: npx cap sync android
+      - run: cd android && ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nyxlearn-android-debug
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+  runner-sandbox:
+    name: Docker code runner and local lab tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout SHA-256 Git repository
+        shell: bash
+        env:
+          SOURCE_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          SOURCE_REF: ${{ github.head_ref || github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${SOURCE_REPOSITORY}.git"
+          AUTH_HEADER="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\r\n')"
+          git -c "http.extraheader=AUTHORIZATION: basic ${AUTH_HEADER}" fetch --no-tags --depth=1 origin "$SOURCE_REF"
+          git checkout --detach FETCH_HEAD
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build isolated learner runtime image
+        run: docker build --pull -t nyxlearn-sandbox:ci -f runner/Dockerfile runner
+      - name: Run real Python, JavaScript, and C container tests
+        env:
+          NYX_RUNNER_DOCKER_TESTS: "1"
+          NYX_RUNNER_IMAGE: "nyxlearn-sandbox:ci"
+        run: python -m unittest discover -s tests -p "test_sandbox_docker.py" -v
+
+  windows-native-sandbox-probe:
+    name: Native Windows AppContainer runtime probe
+    runs-on: windows-2022
+    needs: quality
+    steps:
+      - name: Checkout SHA-256 Git repository
+        shell: bash
+        env:
+          SOURCE_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          SOURCE_REF: ${{ github.head_ref || github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${SOURCE_REPOSITORY}.git"
+          AUTH_HEADER="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\r\n')"
+          git -c "http.extraheader=AUTHORIZATION: basic ${AUTH_HEADER}" fetch --no-tags --depth=1 origin "$SOURCE_REF"
+          git checkout --detach FETCH_HEAD
+
+      - name: Configure and compile native probe
+        shell: pwsh
+        run: |
+          cmake -S runner/windows -B build/windows-sandbox-probe -A x64
+          cmake --build build/windows-sandbox-probe --config Release --parallel
+
+      - name: Verify AppContainer filesystem, network, environment, and Job Object boundaries
+        shell: pwsh
+        run: |
+          ctest --test-dir build/windows-sandbox-probe -C Release --output-on-failure
+
+      - name: Prepare pinned MSYS2 UCRT64 package environment
+        id: msys2
+        uses: msys2/setup-msys2@v2.33.0
+        with:
+          msystem: UCRT64
+          update: false
+          cache: false
+
+      - name: Download, hash-check, and stage app-local runtimes
+        shell: pwsh
+        env:
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $downloadRoot = Join-Path $PWD 'build/phase0/downloads'
+          $runtimeRoot = Join-Path $PWD 'build/phase0/runtimes'
+          New-Item -ItemType Directory -Force -Path $downloadRoot, $runtimeRoot | Out-Null
+          $probe = Join-Path $PWD 'build/windows-sandbox-probe/Release/nyxlearn-native-runner.exe'
+
+          & $probe --prepare-runtime-root $runtimeRoot
+          if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the app-container-readable runtime root.' }
+
+          $archives = @(
+            @{
+              Name = 'python-3.15.3-embed-amd64.zip'
+              Url = 'https://www.python.org/ftp/python/3.15.3/python-3.15.3-embed-amd64.zip'
+              Sha256 = '7a81e95e5d28752c0a22b3eb6511738ce22749c78d58785bcd41678477b1be50'
+              Destination = (Join-Path $runtimeRoot 'python')
+            },
+            @{
+              Name = 'node-v26.15.1-win-x64.zip'
+              Url = 'https://nodejs.org/dist/v26.15.1/node-v26.15.1-win-x64.zip'
+              Sha256 = 'd2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e'
+              Destination = (Join-Path $runtimeRoot 'node')
+            }
+          )
+
+          foreach ($archive in $archives) {
+            $file = Join-Path $downloadRoot $archive.Name
+            Invoke-WebRequest -Uri $archive.Url -OutFile $file
+            $actual = (Get-FileHash -Path $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $archive.Sha256) {
+              throw "SHA-256 mismatch for $($archive.Name): $actual"
+            }
+            New-Item -ItemType Directory -Force -Path $archive.Destination | Out-Null
+            Expand-Archive -Path $file -DestinationPath $archive.Destination -Force
+            Write-Host "Verified $($archive.Name)"
+          }
+
+          # Install the exact MSYS2 UCRT64 package pinned by runtime-candidates.json.
+          $tccPackageName = 'mingw-w64-ucrt-x86_64-tcc-0.9.27.r1485.g79ba9908-1-any.pkg.tar.zst'
+          $tccPackageUrl = "https://repo.msys2.org/mingw/ucrt64/$tccPackageName"
+          $tccPackageSha256 = '8d36a43146ef9e48b437d4d645192eeeeceba010639a80ac210b00971381e264'
+          $tccPackage = Join-Path $downloadRoot $tccPackageName
+          Invoke-WebRequest -Uri $tccPackageUrl -OutFile $tccPackage
+          $actualTccHash = (Get-FileHash -Path $tccPackage -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualTccHash -ne $tccPackageSha256) {
+            throw "SHA-256 mismatch for $($tccPackageName): $actualTccHash"
+          }
+          Invoke-WebRequest -Uri "$tccPackageUrl.sig" -OutFile "$tccPackage.sig"
+
+          $msys2Root = $env:MSYS2_LOCATION
+          if ([string]::IsNullOrWhiteSpace($msys2Root)) {
+            throw 'MSYS2 setup did not return its installation directory.'
+          }
+          $env:MSYSTEM = 'UCRT64'
+          $msysBash = Join-Path $msys2Root 'usr/bin/bash.exe'
+          $msysCygpath = Join-Path $msys2Root 'usr/bin/cygpath.exe'
+          if (-not (Test-Path $msysBash) -or -not (Test-Path $msysCygpath)) {
+            throw 'MSYS2 UCRT64 tools were not found.'
+          }
+          $tccPackageUnix = (& $msysCygpath -u $tccPackage).Trim()
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($tccPackageUnix)) {
+            throw 'Could not convert the pinned TinyCC package path for pacman.'
+          }
+          & $msysBash -lc "pacman --noconfirm -U '$tccPackageUnix'"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install the pinned TinyCC package.' }
+
+          $installedTcc = (& $msysBash -lc 'pacman -Q mingw-w64-ucrt-x86_64-tcc').Trim()
+          $expectedTcc = 'mingw-w64-ucrt-x86_64-tcc 0.9.27.r1485.g79ba9908-1'
+          if ($LASTEXITCODE -ne 0 -or $installedTcc -ne $expectedTcc) {
+            throw "Unexpected TinyCC package version: $installedTcc"
+          }
+
+          $ucrtRoot = Join-Path $msys2Root 'ucrt64'
+          $tccRoot = Join-Path $runtimeRoot 'tcc'
+          $tccBin = Join-Path $tccRoot 'bin'
+          $tccLibDirectory = Join-Path $tccRoot 'lib/tcc'
+          New-Item -ItemType Directory -Force -Path $tccBin, $tccLibDirectory | Out-Null
+          Copy-Item -Path (Join-Path $ucrtRoot 'bin/tcc.exe') -Destination $tccBin -Force
+          Copy-Item -Path (Join-Path $ucrtRoot 'bin/libtcc.dll') -Destination $tccBin -Force
+          Copy-Item -Path (Join-Path $ucrtRoot 'lib/tcc/*') -Destination $tccLibDirectory -Recurse -Force
+          $tccLicense = Join-Path $ucrtRoot 'share/licenses/tcc/COPYING'
+          if (-not (Test-Path $tccLicense)) { throw 'TinyCC LGPL license text is missing.' }
+          Copy-Item -Path $tccLicense -Destination (Join-Path $tccRoot 'COPYING') -Force
+
+          $python = Get-ChildItem -Path (Join-Path $runtimeRoot 'python') -Filter 'python.exe' -File -Recurse | Select-Object -First 1
+          $node = Get-ChildItem -Path (Join-Path $runtimeRoot 'node') -Filter 'node.exe' -File -Recurse | Select-Object -First 1
+          $tcc = Join-Path $tccBin 'tcc.exe'
+          if (-not $python -or -not $node -or -not (Test-Path $tcc) -or
+              -not (Test-Path (Join-Path $tccBin 'libtcc.dll'))) {
+            throw 'One or more packaged runtimes were not found after staging.'
+          }
+
+          & $probe --runtime-test $python.FullName $node.FullName $tcc $tccLibDirectory
+          if ($LASTEXITCODE -ne 0) { throw 'One or more runtimes failed inside AppContainer.' }
+

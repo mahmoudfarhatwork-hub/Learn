@@ -1,0 +1,161 @@
+<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>مسار Nyx</title>
+<style>
+:root{--bg:#eef2f1;--fg:#14252b;--card:#fff;--ac:#0b6e69;--line:#c9d6d4;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1d22;--fg:#e3eeec;--card:#172a30;--ac:#4cc4b8;--line:#2c464d;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.8 system-ui,Tahoma,sans-serif}
+main{max-width:46rem;margin:auto;padding:1rem}
+button,input:not([type=checkbox]):not([type=radio]),textarea,select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:.4rem .8rem;max-width:100%;min-height:44px;box-sizing:border-box}
+input[type=checkbox],input[type=radio]{width:1.1rem;height:1.1rem;min-height:0;min-width:0;accent-color:var(--ac)}
+label{cursor:pointer}
+button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid var(--ac);outline-offset:2px}
+input:not([type]),textarea,select{width:100%;direction:ltr}textarea{min-height:12rem;font-family:ui-monospace,Consolas,monospace}
+button.go{background:var(--ac);color:var(--bg);border-color:var(--ac)}
+pre{direction:ltr;text-align:left;background:var(--card);padding:.8rem;border-inline-start:4px solid var(--ac);overflow:auto;white-space:pre-wrap}
+progress{width:100%;accent-color:var(--ac)}label{display:block;margin:.4rem 0}nav button{margin-inline-end:.3rem}
+</style><main><nav aria-label="التنقل الرئيسي"><button onclick="cur=first();show()">خطوتك الحالية</button><button onclick="list()">المسار</button><button onclick="runner()">تشغيل الكود والمعامل</button><button onclick="sync()">المزامنة</button></nav><progress id="pr" aria-label="التقدم في المسار"></progress><div id="v"></div></main>
+<script>
+const STEPS=/*STEPS*/;
+const $=id=>document.getElementById(id),esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let done={};try{done=JSON.parse(localStorage.nyx||'{}')}catch(e){}
+const save=()=>{try{localStorage.nyx=JSON.stringify(done)}catch(e){}};
+const first=()=>STEPS.findIndex(s=>!done[s.id])<0?STEPS.length:STEPS.findIndex(s=>!done[s.id]);
+
+let cur=first();
+
+function runnerSettings(){
+ try{return Object.assign({url:'http://127.0.0.1:8765',token:''},JSON.parse(localStorage.nyxrunner||'{}'))}
+ catch(e){return {url:'http://127.0.0.1:8765',token:''}}
+}
+function saveRunnerSettings(){
+ const url=$('runner-url').value.trim().replace(/\/+$/,'');
+ const token=$('runner-token').value.trim();
+ let parsed;
+ try{parsed=new URL(url)}catch(e){$('runner-result').textContent='عنوان الخدمة غير صالح.';return}
+ if(!['http:','https:'].includes(parsed.protocol)||!parsed.hostname){$('runner-result').textContent='استخدم عنوان HTTP أو HTTPS صالحًا.';return}
+ try{localStorage.nyxrunner=JSON.stringify({url,token})}catch(e){}
+ $('runner-result').textContent='تم حفظ إعدادات الخدمة على هذا الجهاز.';
+}
+async function runnerApi(path,payload=null){
+ const cfg=runnerSettings();
+ if(!cfg.url)throw Error('أدخل عنوان خدمة التشغيل.');
+ if(path!='/health'&&!cfg.token)throw Error('أدخل Runner token الذي ظهر في نافذة الخدمة.');
+ const headers={'Content-Type':'application/json'};
+ if(cfg.token)headers['X-Nyx-Runner-Token']=cfg.token;
+ const response=await fetch(cfg.url.replace(/\/+$/,'')+path,{
+  method:payload===null?'GET':'POST',headers,
+  body:payload===null?undefined:JSON.stringify(payload)
+ });
+ let data={};
+ try{data=await response.json()}catch(e){throw Error('استجابة الخدمة ليست JSON صالحًا.')}
+ if(!response.ok)throw Error(data.error||data.message||('HTTP '+response.status));
+ return data;
+}
+function runner(){
+ const c=runnerSettings();
+ $('v').innerHTML='<h2>تشغيل الكود داخل Sandbox</h2><p>تشغيل Python وJavaScript وC داخل حاويات Docker منفصلة. يجب أن تعمل خدمة NyxLearn على كمبيوتر عليه Docker؛ Android يتصل بكمبيوتر على نفس الشبكة الموثوقة.</p>'+
+ '<label>عنوان خدمة التشغيل<input id="runner-url" value="'+esc(c.url)+'" dir="ltr"></label>'+
+ '<label>Runner token<input id="runner-token" type="password" autocomplete="off" value="'+esc(c.token)+'" dir="ltr"></label>'+
+ '<button onclick="saveRunnerSettings()">حفظ الإعدادات</button> <button onclick="checkRunner()">اختبار الاتصال</button>'+
+ '<hr><label>لغة البرنامج<select id="runner-language"><option value="python">Python</option><option value="javascript">JavaScript</option><option value="c">C</option></select></label>'+
+ '<label>الكود<textarea id="runner-code" spellcheck="false" dir="ltr">print("Hello from NyxLearn")</textarea></label>'+
+ '<button class="go" onclick="executeCode()">تشغيل</button><pre id="runner-result" role="status" aria-live="polite"></pre>'+
+ '<p>حدود التشغيل: 7 ثوانٍ، 128 MB RAM، نصف CPU، بلا اتصال شبكي. مشغّل تعليمي محلي وليس خدمة عامة متعددة المستخدمين.</p>'+
+ '<p>Windows: شغّل runner/start.ps1. اترك نافذة الخدمة مفتوحة. Android: شغّل الخدمة على الكمبيوتر بالأمر python runner/server.py --lan ثم استخدم عنوان الكمبيوتر المحلي.</p>';
+}
+async function checkRunner(){
+ try{
+  saveRunnerSettings();
+  const result=await runnerApi('/health');
+  $('runner-result').textContent='الخدمة متصلة. Docker: '+(result.docker_available?'متاح':'غير متاح')+
+   '؛ صورة Sandbox: '+(result.sandbox_image_ready?'جاهزة':'غير مبنية')+
+   '؛ معامل API: '+result.labs;
+ }catch(error){$('runner-result').textContent='تعذر الاتصال: '+error.message}
+}
+async function executeCode(){
+ try{
+  saveRunnerSettings();
+  const language=$('runner-language').value;
+  const code=$('runner-code').value;
+  $('runner-result').textContent='جارٍ التشغيل داخل حاوية معزولة...';
+  const result=await runnerApi('/run',{language,code});
+  $('runner-result').textContent='Exit code: '+result.exit_code+' | الزمن: '+result.duration_ms+' ms\n\nSTDOUT:\n'+(result.stdout||'(فارغ)')+'\n\nSTDERR:\n'+(result.stderr||'(فارغ)');
+ }catch(error){$('runner-result').textContent='تعذر التشغيل: '+error.message+'\nشغّل runner/start.ps1 واترك نافذته مفتوحة.'}
+}
+async function loadJwtFixture(){
+ try{
+  const result=await runnerApi('/labs/jwt/fixture');
+  $('f0').value=result.token;
+  $('out').textContent='تم تحميل JWT تدريبي موقّع من الخدمة المحلية. اضغط أرسل الطلب للتحقق منه.';
+ }catch(error){$('out').textContent='تعذر تحميل الرمز: '+error.message}
+}
+
+function bar(){$('pr').max=STEPS.length;$('pr').value=STEPS.filter(s=>done[s.id]).length}
+function finish(){done[STEPS[cur].id]=1;save();bar();$('nx').hidden=false}
+function show(){bar();if(cur>=STEPS.length){$('v').innerHTML='<section aria-live="polite"><h2>أكملت المسار بالكامل</h2><p>تم إنهاء كل الخطوات والاختبارات المسجلة على هذا الجهاز.</p><button class="go" onclick="list()">استعراض المسار</button></section>';scrollTo(0,0);return}const s=STEPS[cur];let h=`<small>${esc(s.track)}، خطوة ${cur+1} من ${STEPS.length}</small><h2>${esc(s.title)}</h2><p>${esc(s.goal||'')}</p>`;
+if(s.lab){const L=LABS[s.lab];h+=`<p>${esc(L.brief)}</p><p>هذا المعمل يرسل طلب HTTP حقيقيًا إلى خدمة NyxLearn المحلية ويستخدم بيانات تدريبية مصطنعة.</p><pre>${esc(L.code)}</pre>`+L.f.map((n,i)=>`<label>${esc(n)}<input id="f${i}"></label>`).join('')+(s.lab==='jwt'?'<button onclick="loadJwtFixture()">تحميل JWT تدريبي صالح</button><br>':'')+`<button class="go" onclick="run()">أرسل الطلب إلى المعمل</button> <button onclick="$('hint').hidden=false">تلميح</button><p id="hint" hidden>${esc(L.hint)}</p><pre id="out" role="status" aria-live="polite"></pre><p id="fix" hidden><b>الضابط الدفاعي:</b> ${esc(L.fix)}</p>`}
+else{h+=s.body.map(p=>`<p>${esc(p)}</p>`).join('')+(s.code?`<pre>${esc(s.code)}</pre>`:'')+'<h3>المهام (نفّذها ثم علّم)</h3>'+s.tasks.map(t=>`<label><input type="checkbox" class="t"> ${esc(t)}</label>`).join('')+'<h3>الاختبار</h3>'+s.quiz.map((q,i)=>`<p>${esc(q[0])}</p>`+q[1].map((o,j)=>`<label><input type="radio" name="q${i}" value="${j}"> ${esc(o)}</label>`).join('')).join('')+'<button class="go" onclick="check()">سلّم</button><p id="out" role="status" aria-live="polite"></p>'}
+h+=`<button id="nx" class="go" ${done[s.id]?'':'hidden'} onclick="cur=Math.min(cur+1,STEPS.length);show()">الخطوة التالية</button>`;$('v').innerHTML=h;scrollTo(0,0)}
+function check(){
+ const s=STEPS[cur];
+ const tasksDone=[...document.querySelectorAll('.t')].every(c=>c.checked);
+ if(!tasksDone){$('out').textContent='علّم كل المهام أولًا.';return}
+ const feedback=s.quiz.map((q,i)=>{
+  const selected=document.querySelector('[name=q'+i+']:checked')?.value;
+  const prefix='س'+(i+1)+': ';
+  if(selected==null)return prefix+'لم تختَر إجابة. الإجابة الصحيحة: '+q[1][q[2]]+'. '+q[3];
+  if(Number(selected)===q[2])return prefix+'إجابة صحيحة. '+q[3];
+  return prefix+'إجابة غير صحيحة. الإجابة الصحيحة: '+q[1][q[2]]+'. '+q[3];
+ });
+ const allCorrect=s.quiz.every((q,i)=>Number(document.querySelector('[name=q'+i+']:checked')?.value)===q[2]);
+ $('out').textContent=(allCorrect?'نجحت في التقييم. ':'راجع الإجابات التالية ثم أعد المحاولة. ')+'\n\n'+feedback.join('\n\n');
+ if(tasksDone&&allCorrect)finish()
+}
+async function run(){
+ const L=LABS[STEPS[cur].lab];
+ const values=L.f.map((_,i)=>$('f'+i).value.trim());
+ $('out').textContent='جارٍ إرسال طلب إلى خدمة المعامل المحلية...';
+ try{
+  const result=await runnerApi('/labs/'+encodeURIComponent(STEPS[cur].lab)+'/attempt',{values});
+  $('out').textContent=result.message+'\n\nHTTP status of defensive control: '+result.status+'\n'+JSON.stringify(result.details||{},null,2);
+  if(result.ok){$('fix').hidden=false;finish()}
+ }catch(error){
+  $('out').textContent='تعذر الاتصال بالمعمل: '+error.message+'\nشغّل runner/start.ps1 واترك نافذته مفتوحة، ثم احفظ عنوان الخدمة والرمز في صفحة تشغيل الكود.'
+ }
+}
+function list(){const m=first();$('v').innerHTML=STEPS.map((s,i)=>`<p><button ${i<=m||done[s.id]?'':'disabled'} onclick="cur=${i};show()">${done[s.id]?'✓':i+1} ${esc(s.title)}</button></p>`).join('')}
+const LABS={
+csrf:{brief:'اختبر حماية تغيير بيانات الحساب: لا يقبل الخادم الطلب إلا مع Origin مسموح وCSRF token صالح.',code:'if origin not in ALLOWED_ORIGINS: reject(403)\nif not valid_csrf_token: reject(403)\nupdate_profile()',f:['Origin','CSRF token'],hint:'قيمة الرمز التدريبي: nyxlearn-demo-csrf-token. استخدم Origin محليًا مسموحًا.',fix:'التحقق من CSRF token وOrigin على الخادم.'},
+cors:{brief:'تحقق من أن الخادم لا يعكس أي Origin، ويستخدم قائمة سماح بمطابقة دقيقة.',code:'if origin in ALLOWED_ORIGINS:\n    allow_origin = origin\nelse:\n    do_not_emit_cors_header',f:['Origin'],hint:'جرّب مصدرًا محليًا مسموحًا ثم مصدرًا غير موجود بالقائمة.',fix:'مطابقة Origin كاملة مع قائمة سماح محددة.'},
+mass:{brief:'اختبر أن API لا يسمح بتعديل role أو الحقول الحساسة من طلب تحديث الملف الشخصي.',code:'ALLOWED_FIELDS = {"display_name"}\nchanges = allowlisted_fields(request.json)\nupdate_profile(changes)',f:['JSON body'],hint:'جرّب JSON فيه display_name فقط، ثم اختبر إرسال حقل role للتأكد من رفضه.',fix:'قائمة سماح للحقول القابلة للتعديل والتحقق من صلاحية كل حقل.'},
+idor:{brief:'اطلب فاتورة من قاعدة بيانات تدريبية. الخادم يتحقق من ملكية السجل بالحساب الحالي.',code:'SELECT invoice_id, amount\nFROM invoices\nWHERE invoice_id = ? AND owner_id = ?',f:['Invoice id (1001 أو 1002)'],hint:'الفاتورة 1001 تخص الحساب التدريبي الحالي؛ الأخرى مملوكة لحساب تجريبي مختلف.',fix:'فرض ملكية السجل داخل استعلام الخادم في كل طلب.'},
+sqli:{brief:'ابحث في جدول منتجات SQLite محلي. البحث يستخدم SQL parameters بدل دمج نص المستخدم في الاستعلام.',code:'cursor.execute(\n  "SELECT name FROM products WHERE name LIKE ?",\n  (f"%{query}%",)\n)',f:['Search term'],hint:'جرّب Keyboard أو Mouse أو مصطلحًا غير موجود. راجع النتائج التي أعادها الخادم.',fix:'استخدام parameterized queries والتحقق من طول المدخلات.'},
+xss:{brief:'أرسل تعليقًا إلى API محلي؛ يخزنه كنص ويرجعه مع طريقة عرض آمنة.',code:'comment = request.json["comment"]\nstorage.insert_comment(comment)\nrender_target.textContent = comment',f:['Comment text'],hint:'أرسل نصًا عاديًا. يعرض الخادم النسخة المهروبة ويحدد textContent كطريقة عرض.',fix:'تخزين البيانات كنص وعرضها بـtextContent، مع سياسة CSP مناسبة.'},
+path:{brief:'اقرأ ملفًا من قائمة fixtures محددة. لا يسمح المعمل بمسارات أو ملفات خارج القائمة.',code:'if filename not in ALLOWED_FIXTURES:\n    reject(403)\nreturn fixture[filename]',f:['Allowed file name (guide.txt / readme.txt)'],hint:'جرّب guide.txt ثم اسمًا غير موجود بالقائمة.',fix:'قائمة ملفات مسموح بها والتحقق من المسار النهائي داخل مجلد ثابت.'},
+ssrf:{brief:'اختبر قائمة وجهات ثابتة. لا ينفذ هذا المعمل أي اتصال خارجي؛ يعيد fixture محليًا فقط.',code:'if destination not in ALLOWLIST:\n    reject(403)\nreturn local_fixture[destination]',f:['Local fixture URL (https://docs.nyx.test/guide)'],hint:'استخدم عنوان fixture الموجود في القائمة؛ أي وجهة أخرى سيتم رفضها دون اتصال.',fix:'قائمة سماح صارمة ومنع الوجهات غير المعتمدة وإعادة التحقق بعد DNS في الخدمات الحقيقية.'},
+jwt:{brief:'تحقق من JWT تدريبي موقّع: الخوارزمية ثابتة، والتوقيع والصلاحية يتم فحصهما على الخادم.',code:'header, payload, signature = parse(token)\nassert header["alg"] == "HS256"\nverify_hmac_signature(token)\ncheck_expiration(payload)',f:['Signed demo JWT'],hint:'استخدم زر تحميل JWT تدريبي صالح، ثم أرسل الطلب. تعديل أي جزء يجعل التوقيع غير صالح.',fix:'تثبيت الخوارزمية والتحقق من التوقيع وexp وclaims على الخادم.'},
+logic:{brief:'اختبر قواعد العمل على كمية منتج ومخزون محلي. الكمية يجب أن تكون موجبة وضمن المخزون والحد الأقصى.',code:'quantity = parse_integer(request.quantity)\nassert 1 <= quantity <= stock\nassert quantity * price <= order_limit',f:['Quantity (integer 1–5)'],hint:'جرّب كمية صالحة، ثم صفرًا أو قيمة سالبة أو كمية تتجاوز المخزون.',fix:'التحقق من الكمية والسعر والمخزون والإجمالي في الخادم، لا في الواجهة فقط.'},
+race:{brief:'المعمل ينفذ 20 محاولة متزامنة على قسيمة واحدة داخل SQLite transaction ويقيس عدد المطالبات الناجحة.',code:'BEGIN IMMEDIATE\nINSERT INTO coupon_claims(coupon_id) VALUES (?)\n-- coupon_id has a UNIQUE constraint\nCOMMIT',f:[],hint:'اضغط أرسل الطلب؛ النتيجة تعرض عدد الطلبات المقبولة والمرفوضة من اختبار التزامن.',fix:'قيد فريد ومعاملة ذرية على قاعدة البيانات بدل فحص ثم تحديث منفصل.'},
+report:{brief:'احفظ تقريرًا تجريبيًا في SQLite بعد التحقق من العنوان والخطوات والأثر والإصلاح.',code:'required = ("title", "steps", "impact", "remediation")\nvalidate_required_sections(report)\nINSERT INTO reports (...) VALUES (?, ?, ?, ?)',f:['Title','Steps','Impact','Remediation'],hint:'كل قسم يحتاج وصفًا واضحًا لا يقل عن 12 حرفًا.',fix:'تقرير منظم مع التحقق من الحقول قبل الحفظ.'}
+};
+function sync(){let c={};try{c=JSON.parse(localStorage.nyxs||'{}')}catch(e){}c.u=c.u||'https://ofwtqitboxhfqblntkkd.supabase.co';c.k=c.k||'sb_publishable_Cy6FkFdIkg7s6KcdpbB_HQ_dD9oGJ2a';
+$('v').innerHTML='<h2>مزامنة Supabase (اختيارية)</h2><p role="note">مفتاح publishable/anon مخصص للواجهة وليس سرًا. لا تضع service_role هنا، ويجب تفعيل RLS وسياسات ملكية المستخدم في قاعدة البيانات.</p>'+[['u','Project URL'],['k','مفتاح publishable/anon'],['e','البريد الإلكتروني'],['p','كلمة المرور']].map(([i,n])=>`<label>${n}<input id="${i}" ${i=='p'?'type="password" autocomplete="current-password"':i=='e'?'autocomplete="username"':''} value="${i=='u'||i=='k'?esc(c[i]||''):''}"></label>`).join('')+'<button class="go" onclick="doSync()">ادمج وزامن</button><p id="out" role="status" aria-live="polite"></p>'}
+async function doSync(){const [u,k,e,p]=['u','k','e','p'].map(i=>$(i).value.trim());const out=$('out');
+if(!u||!k||!e||!p){out.textContent='أكمل عنوان المشروع والمفتاح والبريد وكلمة المرور.';return}
+try{const endpoint=new URL(u);if(!['https:','http:'].includes(endpoint.protocol)){throw Error('عنوان المشروع يجب أن يستخدم HTTPS أو عنوان تطوير محلي HTTP.')}if(endpoint.protocol==='http:'&&!['localhost','127.0.0.1'].includes(endpoint.hostname)){throw Error('استخدم HTTPS للمشروعات البعيدة.')}
+const j=async(path,options)=>{const response=await fetch(u.replace(/\/$/, '')+path,options);const raw=await response.text();let data=null;try{data=raw?JSON.parse(raw):null}catch(e){throw Error('استجابة غير صالحة من الخادم.')};if(!response.ok){const message=data?.msg||data?.message||data?.error_description||`HTTP ${response.status}`;throw Error(message)}return data};
+out.textContent='جارٍ تسجيل الدخول وقراءة التقدم...';
+const auth=await j('/auth/v1/token?grant_type=password',{method:'POST',headers:{apikey:k,'Content-Type':'application/json'},body:JSON.stringify({email:e,password:p})});
+if(!auth?.access_token||!auth?.user?.id)throw Error('لم يُرجع تسجيل الدخول جلسة صالحة.');
+const headers={apikey:k,Authorization:'Bearer '+auth.access_token,'Content-Type':'application/json',Prefer:'resolution=merge-duplicates,return=minimal'};
+const rows=await j('/rest/v1/progress?select=done&user_id=eq.'+encodeURIComponent(auth.user.id)+'&limit=1',{headers});
+if(!Array.isArray(rows))throw Error('صيغة تقدم الحساب غير متوقعة.');
+if(rows[0]?.done&&typeof rows[0].done==='object'&&!Array.isArray(rows[0].done))Object.assign(done,rows[0].done);
+save();
+await j('/rest/v1/progress?on_conflict=user_id',{method:'POST',headers,body:JSON.stringify({user_id:auth.user.id,done})});
+try{localStorage.nyxs=JSON.stringify({u,k})}catch(e){}
+bar();out.textContent='تم دمج التقدم المحلي مع تقدم الحساب ومزامنته.';
+}catch(error){out.textContent='تعذرت المزامنة: '+error.message}
+finally{$('p').value=''}
+}
+show();
+</script></html>
