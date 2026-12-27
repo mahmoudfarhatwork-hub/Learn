@@ -8,7 +8,6 @@ import subprocess
 import tempfile
 import threading
 import time
-import threading
 import uuid
 from pathlib import Path
 from typing import Any
@@ -297,7 +296,7 @@ class WindowsAppContainerSandbox:
                         "stdout": stdout.decode("utf-8", errors="replace")[-MAX_OUTPUT_CHARS:],
                         "stderr": (
                             stderr.decode("utf-8", errors="replace")[-MAX_OUTPUT_CHARS:]
-                            + f"\\nتجاوز محرك Windows الحد الخارجي {RUN_TIMEOUT_SECONDS + 5} ثوانٍ."
+                            + f"\nتجاوز محرك Windows الحد الخارجي {RUN_TIMEOUT_SECONDS + 5} ثوانٍ."
                         ),
                         "duration_ms": elapsed,
                         "output_truncated": True,
