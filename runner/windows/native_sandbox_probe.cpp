@@ -637,6 +637,7 @@ void RequireSuccessfulRun(const std::wstring& executable,
                 const std::string diagnostic =
                     std::string("AppContainer process creation failed: ") + error.what();
                 try { WriteTextFile(resultPath, diagnostic); } catch (...) {}
+                std::wcerr << L"APPCONTAINER_TARGET=" << executable << L"\\n";
                 std::cerr << diagnostic << "\\n";
             }
             throw;
@@ -822,13 +823,17 @@ int RunPackagedRuntimes(const std::wstring& pythonExe,
             throw std::runtime_error("Could not stage the sandbox compiler-output wrapper");
         }
 
+        std::cout << "TCC_COMPILER_STAGE_BEGIN\\n";
         RequireSuccessfulRun(wrapper,
             { L"--capture", compilerLog, tccExe, L"-B", tccLibraryDirectory,
               L"-o", output, source },
             workspace, runtimePath, tccLibraryDirectory, appContainerSid,
             90000, compilerLog, "", true);
+        std::cout << "TCC_COMPILER_STAGE_PASS\\n";
+        std::cout << "C_EXECUTABLE_STAGE_BEGIN\\n";
         RequireSuccessfulRun(output, {}, workspace, runtimePath,
             tccLibraryDirectory, appContainerSid, 15000, markerFile, "NYX_C_OK");
+        std::cout << "C_EXECUTABLE_STAGE_PASS\\n";
 
         DeleteAppContainerProfile(profileName.c_str());
         FreeSid(appContainerSid);
