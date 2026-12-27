@@ -423,18 +423,53 @@ int ChildProbe(const wchar_t* sentinelPath, unsigned short port) {
     if (WSAStartup(MAKEWORD(2, 2), &winsock) == 0) {
         SOCKET client = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         if (client != INVALID_SOCKET) {
-            sockaddr_in target{};
-            target.sin_family = AF_INET;
-            target.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-            target.sin_port = htons(port);
-            if (connect(client, reinterpret_cast<sockaddr*>(&target), sizeof(target)) == SOCKET_ERROR) {
+            u_long nonBlocking = 1;
+            if (ioctlsocket(client, FIONBIO, &nonBlocking) == SOCKET_ERROR) {
                 networkError = WSAGetLastError();
+            } else {
+                sockaddr_in target{};
+                target.sin_family = AF_INET;
+                target.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                target.sin_port = htons(port);
+
+                if (connect(client, reinterpret_cast<sockaddr*>(&target),
+                            static_cast<int>(sizeof(target))) == SOCKET_ERROR) {
+                    networkError = WSAGetLastError();
+                    if (networkError == WSAEWOULDBLOCK || networkError == WSAEINPROGRESS ||
+                        networkError == WSAEINVAL) {
+                        fd_set writable{};
+                        FD_ZERO(&writable);
+                        FD_SET(client, &writable);
+                        timeval timeout{};
+                        timeout.tv_sec = 0;
+                        timeout.tv_usec = 500000;
+                        const int selected = select(0, nullptr, &writable, nullptr, &timeout);
+                        if (selected > 0) {
+                            int socketError = 0;
+                            int socketErrorLength = static_cast<int>(sizeof(socketError));
+                            if (getsockopt(client, SOL_SOCKET, SO_ERROR,
+                                    reinterpret_cast<char*>(&socketError), &socketErrorLength) == 0) {
+                                networkError = socketError;
+                            } else {
+                                networkError = WSAGetLastError();
+                            }
+                        } else if (selected == 0) {
+                            networkError = WSAETIMEDOUT;
+                        } else {
+                            networkError = WSAGetLastError();
+                        }
+                    }
+                }
                 networkBlocked = networkError == WSAEACCES ||
                     networkError == WSAENETUNREACH || networkError == WSAEHOSTUNREACH;
             }
             closesocket(client);
+        } else {
+            networkError = WSAGetLastError();
         }
         WSACleanup();
+    } else {
+        networkError = WSAGetLastError();
     }
 
     const std::string result =
