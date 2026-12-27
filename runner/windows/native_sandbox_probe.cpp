@@ -717,6 +717,9 @@ RunResult WaitAndCollect(LaunchedProcess& launched, HANDLE job, DWORD timeoutMs)
     return result;
 }
 
+std::wstring ParentDirectory(const std::wstring& executable);
+std::wstring JoinPath(const std::wstring& left, const std::wstring& right);
+
 int RunOneProgram(const std::wstring& language, const std::wstring& codePath,
     const std::wstring& pythonExe, const std::wstring& nodeExe,
     const std::wstring& tccExe, const std::wstring& tccLibraryDirectory) {
