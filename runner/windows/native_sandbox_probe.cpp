@@ -153,6 +153,12 @@ void GrantWorkspaceAccess(const std::wstring& workspace, PSID appContainerSid) {
         FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE, true);
 }
 
+void GrantWorkspaceParentTraversal(const std::wstring& parent, PSID appContainerSid) {
+    // Permit path traversal through the parent without granting directory listing or file reads.
+    GrantSidAccess(parent, appContainerSid,
+        FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, false);
+}
+
 std::vector<wchar_t> BuildRestrictedEnvironment(
     const std::wstring& workspace, const std::wstring& runtimePath) {
     wchar_t windowsDirectory[MAX_PATH + 1]{};
@@ -176,6 +182,7 @@ std::vector<wchar_t> BuildRestrictedEnvironment(
 
     std::vector<std::pair<std::wstring, std::wstring>> variables = {
         { L"APPDATA", appData },
+        { L"HOME", profile },
         { L"LOCALAPPDATA", localAppData },
         { L"PATH", runtimePath + L";" + systemDirectory },
         { L"SystemRoot", windowsDirectory },
@@ -510,6 +517,7 @@ int RunPrimitiveSelfTest() {
         profileCreated = true;
         GrantAppContainerReadExecute(runtimeDirectory, appContainerSid, true);
         GrantAppContainerReadExecute(executable, appContainerSid, false);
+        GrantWorkspaceParentTraversal(root, appContainerSid);
         GrantWorkspaceAccess(workspace, appContainerSid);
 
         unsigned short port = 0;
@@ -601,6 +609,7 @@ int RunPackagedRuntimes(const std::wstring& pythonExe,
         DWORD attrs = GetFileAttributesW(root.c_str());
         if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0)
             throw std::runtime_error("Sandbox workspace root unavailable");
+        GrantWorkspaceParentTraversal(root, appContainerSid);
         GrantWorkspaceAccess(workspace, appContainerSid);
 
         RequireSuccessfulRun(pythonExe, { L"-I", L"-B", L"-c", L"print('NYX_PYTHON_OK')" },
