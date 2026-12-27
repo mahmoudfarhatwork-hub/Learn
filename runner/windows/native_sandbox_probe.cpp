@@ -10,6 +10,7 @@
 #include <cwchar>
 #include <filesystem>
 #include <iostream>
+#include <sstream>
 #include <iterator>
 #include <stdexcept>
 #include <string>
@@ -336,6 +337,94 @@ int RunCapturedProcess(const std::wstring& resultPath,
     diagnostics += "\nWRAPPED_PROCESS_TIMED_OUT=" + std::string(timedOut ? "1" : "0");
     WriteTextFile(resultPath, diagnostics);
     return (!timedOut && exitCode == 0) ? 0 : 1;
+}
+
+
+std::string DescribePeImage(const std::wstring& path) {
+    Handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!file) {
+        return "C_PE_INSPECTION_OPEN_ERROR=" + std::to_string(GetLastError()) + "\n";
+    }
+
+    LARGE_INTEGER fileSize{};
+    if (!GetFileSizeEx(file.get(), &fileSize) || fileSize.QuadPart < 0 ||
+        fileSize.QuadPart > 64ll * 1024ll * 1024ll) {
+        return "C_PE_INSPECTION_SIZE_ERROR=" + std::to_string(GetLastError()) + "\n";
+    }
+
+    std::vector<unsigned char> bytes(static_cast<size_t>(fileSize.QuadPart));
+    DWORD bytesRead = 0;
+    if (bytes.size() < sizeof(IMAGE_DOS_HEADER) ||
+        !ReadFile(file.get(), bytes.data(), static_cast<DWORD>(bytes.size()),
+                  &bytesRead, nullptr) ||
+        bytesRead != static_cast<DWORD>(bytes.size())) {
+        return "C_PE_INSPECTION_READ_ERROR=" + std::to_string(GetLastError()) + "\n";
+    }
+
+    IMAGE_DOS_HEADER dos{};
+    std::memcpy(&dos, bytes.data(), sizeof(dos));
+    if (dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < 0) {
+        return "C_PE_INSPECTION_BAD_DOS_HEADER=1\n";
+    }
+
+    const size_t ntOffset = static_cast<size_t>(dos.e_lfanew);
+    if (ntOffset > bytes.size() ||
+        bytes.size() - ntOffset < sizeof(DWORD) + sizeof(IMAGE_FILE_HEADER)) {
+        return "C_PE_INSPECTION_TRUNCATED_NT_HEADER=1\n";
+    }
+
+    DWORD signature = 0;
+    std::memcpy(&signature, bytes.data() + ntOffset, sizeof(signature));
+    if (signature != IMAGE_NT_SIGNATURE) {
+        return "C_PE_INSPECTION_BAD_NT_SIGNATURE=1\n";
+    }
+
+    IMAGE_FILE_HEADER fileHeader{};
+    std::memcpy(&fileHeader, bytes.data() + ntOffset + sizeof(DWORD), sizeof(fileHeader));
+    const size_t optionalOffset = ntOffset + sizeof(DWORD) + sizeof(IMAGE_FILE_HEADER);
+    if (fileHeader.SizeOfOptionalHeader < sizeof(IMAGE_OPTIONAL_HEADER64) ||
+        optionalOffset > bytes.size() ||
+        bytes.size() - optionalOffset < sizeof(IMAGE_OPTIONAL_HEADER64)) {
+        return "C_PE_INSPECTION_OPTIONAL_HEADER_TOO_SMALL=1\n";
+    }
+
+    IMAGE_OPTIONAL_HEADER64 optionalHeader{};
+    std::memcpy(&optionalHeader, bytes.data() + optionalOffset, sizeof(optionalHeader));
+    if (optionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+        return "C_PE_INSPECTION_NOT_PE32_PLUS=1\n";
+    }
+
+    bool relocSectionFound = false;
+    const size_t sectionOffset = optionalOffset + fileHeader.SizeOfOptionalHeader;
+    const size_t sectionBytes = static_cast<size_t>(fileHeader.NumberOfSections) *
+        sizeof(IMAGE_SECTION_HEADER);
+    if (sectionOffset <= bytes.size() && sectionBytes <= bytes.size() - sectionOffset) {
+        for (WORD i = 0; i < fileHeader.NumberOfSections; ++i) {
+            IMAGE_SECTION_HEADER section{};
+            std::memcpy(&section,
+                bytes.data() + sectionOffset + static_cast<size_t>(i) * sizeof(section),
+                sizeof(section));
+            if (std::memcmp(section.Name, ".reloc", 6) == 0) {
+                relocSectionFound = true;
+                break;
+            }
+        }
+    }
+
+    const IMAGE_DATA_DIRECTORY reloc =
+        optionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_BASERELOC];
+    std::ostringstream output;
+    output << "C_PE_MACHINE=0x" << std::hex << fileHeader.Machine << "\n";
+    output << "C_PE_FILE_CHARACTERISTICS=0x" << std::hex << fileHeader.Characteristics << "\n";
+    output << "C_PE_RELOCS_STRIPPED="
+           << ((fileHeader.Characteristics & IMAGE_FILE_RELOCS_STRIPPED) ? 1 : 0) << "\n";
+    output << "C_PE_IMAGE_BASE=0x" << std::hex << optionalHeader.ImageBase << "\n";
+    output << "C_PE_DLL_CHARACTERISTICS=0x" << std::hex << optionalHeader.DllCharacteristics << "\n";
+    output << "C_PE_RELOC_RVA=0x" << std::hex << reloc.VirtualAddress << "\n";
+    output << "C_PE_RELOC_SIZE=0x" << std::hex << reloc.Size << "\n";
+    output << "C_PE_RELOC_SECTION=" << (relocSectionFound ? 1 : 0) << "\n";
+    return output.str();
 }
 
 void ConfigureJob(HANDLE job, bool compilerMode = false) {
@@ -814,7 +903,13 @@ int RunPackagedRuntimes(const std::wstring& pythonExe,
         const std::wstring output = workspace + L"\\nyx_c_probe.exe";
         const std::wstring wrapper = workspace + L"\\nyxlearn_capture_wrapper.exe";
         const std::wstring compilerLog = workspace + L"\\tcc-compiler.log";
-        WriteTextFile(source, "#include <stdio.h>\nint main(void) { FILE *f=fopen(\"nyx-result.txt\",\"w\"); if(!f) return 2; fputs(\"NYX_C_OK\",f); fclose(f); return 0; }\n");
+        WriteTextFile(source,
+            "#include <stdio.h>\\n"
+            "static int nyx_anchor = 0x4e5958;\\n"
+            "static int * volatile nyx_anchor_ptr = &nyx_anchor;\\n"
+            "int main(void) { if (!nyx_anchor_ptr || *nyx_anchor_ptr != 0x4e5958) return 3; "
+            "FILE *f=fopen(\\\"nyx-result.txt\\\",\\\"w\\\"); if(!f) return 2; "
+            "fputs(\\\"NYX_C_OK\\\",f); fclose(f); return 0; }\\n");
 
         wchar_t currentExecutable[MAX_PATH + 1]{};
         const DWORD currentLength = GetModuleFileNameW(nullptr, currentExecutable, MAX_PATH);
@@ -830,6 +925,7 @@ int RunPackagedRuntimes(const std::wstring& pythonExe,
             workspace, runtimePath, tccLibraryDirectory, appContainerSid,
             90000, compilerLog, "", true);
         std::cout << "TCC_COMPILER_STAGE_PASS\\n";
+        std::cout << DescribePeImage(output);
         std::cout << "C_EXECUTABLE_STAGE_BEGIN\\n";
         RequireSuccessfulRun(output, {}, workspace, runtimePath,
             tccLibraryDirectory, appContainerSid, 15000, markerFile, "NYX_C_OK");
