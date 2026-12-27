@@ -16,6 +16,8 @@
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <functional>
 #include <utility>
 #include <vector>
 
@@ -575,131 +577,6 @@ std::string ReadCodeFile(const std::wstring& path) {
     return code;
 }
 
-int RunOneProgram(const std::wstring& language, const std::wstring& codePath,
-    const std::wstring& pythonExe, const std::wstring& nodeExe,
-    const std::wstring& tccExe, const std::wstring& tccLibraryDirectory) {
-    const ULONGLONG overallStarted = GetTickCount64();
-    std::wstring root;
-    PSID appContainerSid = nullptr;
-    bool profileCreated = false;
-
-    try {
-        if (language != L"python" && language != L"javascript" && language != L"c")
-            throw std::runtime_error("Unsupported language. Use python, javascript, or c.");
-
-        const std::string sourceCode = ReadCodeFile(codePath);
-        root = MakeTempDirectory();
-        const std::wstring inputDirectory = root + L"\\input";
-        const std::wstring workDirectory = root + L"\\work";
-        EnsureDirectory(inputDirectory);
-        EnsureDirectory(workDirectory);
-
-        std::wstring sourcePath;
-        std::wstring targetExecutable;
-        std::vector<std::wstring> targetArguments;
-        if (language == L"python") {
-            sourcePath = inputDirectory + L"\\main.py";
-            targetExecutable = pythonExe;
-            targetArguments = { L"-I", L"-B", sourcePath };
-        } else if (language == L"javascript") {
-            sourcePath = inputDirectory + L"\\main.js";
-            targetExecutable = nodeExe;
-            targetArguments = { L"--disable-proto=throw", sourcePath };
-        } else {
-            sourcePath = inputDirectory + L"\\main.c";
-            targetExecutable = tccExe;
-            targetArguments = { L"-B", tccLibraryDirectory, L"-run", sourcePath };
-        }
-        WriteTextFile(sourcePath, sourceCode);
-
-        const std::wstring pythonDirectory = ParentDirectory(pythonExe);
-        const std::wstring nodeDirectory = ParentDirectory(nodeExe);
-        const std::wstring tccDirectory = ParentDirectory(tccExe);
-        wchar_t systemPath[MAX_PATH + 1]{};
-        const UINT systemPathLength = GetSystemDirectoryW(systemPath, MAX_PATH);
-        if (systemPathLength == 0 || systemPathLength >= MAX_PATH)
-            throw std::runtime_error("Could not query Windows system directory.");
-        const std::wstring systemDirectory(systemPath, systemPathLength);
-        const std::wstring runtimePath = JoinPath(
-            JoinPath(JoinPath(pythonDirectory, nodeDirectory), tccDirectory), systemDirectory);
-
-        const std::wstring profileName = L"NyxLearnRun-" +
-            std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
-        appContainerSid = CreateProbeProfile(profileName);
-        profileCreated = true;
-
-        GrantWorkspaceParentTraversal(root, appContainerSid);
-        GrantAppContainerReadExecute(inputDirectory, appContainerSid, true);
-        GrantWorkspaceAccess(workDirectory, appContainerSid);
-        GrantAppContainerReadExecute(pythonDirectory, appContainerSid, true);
-        GrantAppContainerReadExecute(nodeDirectory, appContainerSid, true);
-        GrantAppContainerReadExecute(tccDirectory, appContainerSid, true);
-
-        const std::wstring wrapperPath = workDirectory + L"\\nyxlearn-run-wrapper.exe";
-        wchar_t currentExecutable[MAX_PATH + 1]{};
-        const DWORD currentLength = GetModuleFileNameW(nullptr, currentExecutable, MAX_PATH);
-        if (currentLength == 0 || currentLength >= MAX_PATH ||
-            !CopyFileW(currentExecutable, wrapperPath.c_str(), FALSE))
-            throw std::runtime_error("Could not stage native sandbox wrapper.");
-
-        const std::wstring stdoutPath = workDirectory + L"\\stdout.txt";
-        const std::wstring stderrPath = workDirectory + L"\\stderr.txt";
-        const std::wstring statusPath = workDirectory + L"\\status.txt";
-        Handle job(CreateJobObjectW(nullptr, nullptr));
-        if (!job) throw std::runtime_error("Could not create learner Job Object.");
-        ConfigureJob(job.get(), false);
-
-        std::vector<std::wstring> wrapperArguments = {
-            L"--capture-run", stdoutPath, stderrPath, statusPath, targetExecutable
-        };
-        wrapperArguments.insert(wrapperArguments.end(), targetArguments.begin(), targetArguments.end());
-
-        auto launched = StartAppContainerProcess(
-            wrapperPath, wrapperArguments, workDirectory, runtimePath,
-            tccLibraryDirectory, appContainerSid, job.get());
-
-        auto waitResult = WaitAndCollect(launched, job.get(), RUN_TIMEOUT_SECONDS * 1000 + 1500);
-        const std::string status = ReadTextFile(statusPath);
-        const std::string stdoutText = ReadTextFile(stdoutPath);
-        const std::string stderrText = ReadTextFile(stderrPath);
-
-        const bool timedOut = waitResult.timedOut ||
-            StatusValue(status, "TIMED_OUT", 0) != 0 ||
-            StatusValue(status, "SPAWN_ERROR", 0) != 0;
-        const long long exitCode = StatusValue(status, "EXIT_CODE",
-            StatusValue(status, "SPAWN_ERROR", waitResult.exitCode));
-        const long long duration = static_cast<long long>(GetTickCount64() - overallStarted);
-        const bool truncated = StatusValue(status, "OUTPUT_TRUNCATED", 0) != 0;
-        const bool ok = !timedOut && exitCode == 0 && waitResult.exitCode == 0;
-
-        PrintRunJson(ok, timedOut, exitCode, stdoutText, stderrText, duration, truncated);
-
-        DeleteAppContainerProfile(profileName.c_str());
-        profileCreated = false;
-        FreeSid(appContainerSid);
-        appContainerSid = nullptr;
-
-        std::error_code cleanupError;
-        std::filesystem::remove_all(root, cleanupError);
-        if (cleanupError)
-            std::cerr << "Warning: temporary sandbox workspace cleanup failed.\n";
-        return 0;
-    } catch (const std::exception& error) {
-        if (profileCreated && appContainerSid) {
-            // Profile name is deterministic only inside this scope; delete is also attempted
-            // by the normal path before returning.
-            FreeSid(appContainerSid);
-        }
-        if (!root.empty()) {
-            std::error_code cleanupError;
-            std::filesystem::remove_all(root, cleanupError);
-        }
-        PrintRunJson(false, false, -1, "", error.what(),
-            static_cast<long long>(GetTickCount64() - overallStarted), false);
-        return 0;
-    }
-}
-
 void ConfigureJob(HANDLE job, bool compilerMode = false) {
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
     limits.BasicLimitInformation.LimitFlags =
@@ -707,7 +584,7 @@ void ConfigureJob(HANDLE job, bool compilerMode = false) {
         JOB_OBJECT_LIMIT_ACTIVE_PROCESS |
         JOB_OBJECT_LIMIT_PROCESS_MEMORY |
         JOB_OBJECT_LIMIT_JOB_MEMORY;
-    limits.BasicLimitInformation.ActiveProcessLimit = compilerMode ? 64 : 8;
+    limits.BasicLimitInformation.ActiveProcessLimit = compilerMode ? 64 : 32;
     limits.ProcessMemoryLimit = compilerMode
         ? 1536ull * 1024ull * 1024ull : 256ull * 1024ull * 1024ull;
     limits.JobMemoryLimit = compilerMode
@@ -717,7 +594,7 @@ void ConfigureJob(HANDLE job, bool compilerMode = false) {
 
     JOBOBJECT_CPU_RATE_CONTROL_INFORMATION cpu{};
     cpu.ControlFlags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP;
-    cpu.CpuRate = compilerMode ? 7500 : 3000;
+    cpu.CpuRate = compilerMode ? 7500 : 5000;
     if (!SetInformationJobObject(job, JobObjectCpuRateControlInformation, &cpu, sizeof(cpu)))
         throw std::runtime_error("Could not set Job Object CPU limit");
 }
@@ -821,6 +698,137 @@ RunResult WaitAndCollect(LaunchedProcess& launched, HANDLE job, DWORD timeoutMs)
         throw std::runtime_error("GetExitCodeProcess failed");
     return result;
 }
+
+int RunOneProgram(const std::wstring& language, const std::wstring& codePath,
+    const std::wstring& pythonExe, const std::wstring& nodeExe,
+    const std::wstring& tccExe, const std::wstring& tccLibraryDirectory) {
+    const ULONGLONG overallStarted = GetTickCount64();
+    std::wstring root;
+    std::wstring profileName;
+    PSID appContainerSid = nullptr;
+    bool profileCreated = false;
+
+    try {
+        if (language != L"python" && language != L"javascript" && language != L"c")
+            throw std::runtime_error("Unsupported language. Use python, javascript, or c.");
+
+        const std::string sourceCode = ReadCodeFile(codePath);
+        root = MakeTempDirectory();
+        const std::wstring inputDirectory = root + L"\\input";
+        const std::wstring workDirectory = root + L"\\work";
+        EnsureDirectory(inputDirectory);
+        EnsureDirectory(workDirectory);
+
+        std::wstring sourcePath;
+        std::wstring targetExecutable;
+        std::vector<std::wstring> targetArguments;
+        if (language == L"python") {
+            sourcePath = inputDirectory + L"\\main.py";
+            targetExecutable = pythonExe;
+            targetArguments = { L"-I", L"-B", sourcePath };
+        } else if (language == L"javascript") {
+            sourcePath = inputDirectory + L"\\main.js";
+            targetExecutable = nodeExe;
+            targetArguments = { L"--disable-proto=throw", sourcePath };
+        } else {
+            sourcePath = inputDirectory + L"\\main.c";
+            targetExecutable = tccExe;
+            targetArguments = { L"-B", tccLibraryDirectory, L"-run", sourcePath };
+        }
+        WriteTextFile(sourcePath, sourceCode);
+
+        const std::wstring pythonDirectory = ParentDirectory(pythonExe);
+        const std::wstring nodeDirectory = ParentDirectory(nodeExe);
+        const std::wstring tccDirectory = ParentDirectory(tccExe);
+        wchar_t systemPath[MAX_PATH + 1]{};
+        const UINT systemPathLength = GetSystemDirectoryW(systemPath, MAX_PATH);
+        if (systemPathLength == 0 || systemPathLength >= MAX_PATH)
+            throw std::runtime_error("Could not query Windows system directory.");
+        const std::wstring systemDirectory(systemPath, systemPathLength);
+        const std::wstring runtimePath = JoinPath(
+            JoinPath(JoinPath(pythonDirectory, nodeDirectory), tccDirectory), systemDirectory);
+
+        profileName = L"NyxLearnRun-" +
+            std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
+        appContainerSid = CreateProbeProfile(profileName);
+        profileCreated = true;
+
+        GrantWorkspaceParentTraversal(root, appContainerSid);
+        GrantAppContainerReadExecute(inputDirectory, appContainerSid, true);
+        GrantAppContainerReadExecute(sourcePath, appContainerSid, false);
+        GrantWorkspaceAccess(workDirectory, appContainerSid);
+        GrantAppContainerReadExecute(pythonDirectory, appContainerSid, true);
+        GrantAppContainerReadExecute(nodeDirectory, appContainerSid, true);
+        GrantAppContainerReadExecute(tccDirectory, appContainerSid, true);
+
+        const std::wstring wrapperPath = workDirectory + L"\\nyxlearn-run-wrapper.exe";
+        wchar_t currentExecutable[MAX_PATH + 1]{};
+        const DWORD currentLength = GetModuleFileNameW(nullptr, currentExecutable, MAX_PATH);
+        if (currentLength == 0 || currentLength >= MAX_PATH ||
+            !CopyFileW(currentExecutable, wrapperPath.c_str(), FALSE))
+            throw std::runtime_error("Could not stage native sandbox wrapper.");
+
+        const std::wstring stdoutPath = workDirectory + L"\\stdout.txt";
+        const std::wstring stderrPath = workDirectory + L"\\stderr.txt";
+        const std::wstring statusPath = workDirectory + L"\\status.txt";
+        Handle job(CreateJobObjectW(nullptr, nullptr));
+        if (!job) throw std::runtime_error("Could not create learner Job Object.");
+        ConfigureJob(job.get(), false);
+
+        std::vector<std::wstring> wrapperArguments = {
+            L"--capture-run", stdoutPath, stderrPath, statusPath, targetExecutable
+        };
+        wrapperArguments.insert(wrapperArguments.end(), targetArguments.begin(), targetArguments.end());
+
+        auto launched = StartAppContainerProcess(
+            wrapperPath, wrapperArguments, workDirectory, runtimePath,
+            tccLibraryDirectory, appContainerSid, job.get());
+
+        auto waitResult = WaitAndCollect(launched, job.get(), 8500);
+        const std::string status = ReadTextFile(statusPath);
+        const std::string stdoutText = ReadTextFile(stdoutPath);
+        const std::string stderrText = ReadTextFile(stderrPath);
+
+        const long long spawnError = StatusValue(status, "SPAWN_ERROR", 0);
+        const bool timedOut = waitResult.timedOut ||
+            StatusValue(status, "TIMED_OUT", 0) != 0;
+        const long long exitCode = StatusValue(status, "EXIT_CODE",
+            spawnError != 0 ? spawnError : waitResult.exitCode);
+        std::string effectiveStderr = stderrText;
+        if (spawnError != 0)
+            effectiveStderr += "Could not start the packaged runtime. Win32 error: " +
+                std::to_string(spawnError);
+        const long long duration = static_cast<long long>(GetTickCount64() - overallStarted);
+        const bool truncated = StatusValue(status, "OUTPUT_TRUNCATED", 0) != 0;
+        const bool ok = !timedOut && exitCode == 0 && waitResult.exitCode == 0;
+
+        PrintRunJson(ok, timedOut, exitCode, stdoutText, effectiveStderr, duration, truncated);
+
+        DeleteAppContainerProfile(profileName.c_str());
+        profileCreated = false;
+        FreeSid(appContainerSid);
+        appContainerSid = nullptr;
+
+        std::error_code cleanupError;
+        std::filesystem::remove_all(root, cleanupError);
+        if (cleanupError)
+            std::cerr << "Warning: temporary sandbox workspace cleanup failed.\n";
+        return 0;
+    } catch (const std::exception& error) {
+        if (profileCreated && !profileName.empty())
+            DeleteAppContainerProfile(profileName.c_str());
+        if (appContainerSid)
+            FreeSid(appContainerSid);
+        if (!root.empty()) {
+            std::error_code cleanupError;
+            std::filesystem::remove_all(root, cleanupError);
+        }
+        PrintRunJson(false, false, -1, "", error.what(),
+            static_cast<long long>(GetTickCount64() - overallStarted), false);
+        return 0;
+    }
+}
+
 
 bool ParentLoopbackControlConnects(unsigned short port) {
     SOCKET control = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -1228,6 +1236,12 @@ int wmain(int argc, wchar_t** argv) {
             if (argc != 5) return 64;
             return ChildProbe(argv[2],
                 static_cast<unsigned short>(std::wcstoul(argv[3], nullptr, 10)), argv[4]);
+        }
+        if (argc >= 6 && std::wstring(argv[1]) == L"--capture-run") {
+            std::vector<std::wstring> commandArguments;
+            for (int i = 6; i < argc; ++i) commandArguments.emplace_back(argv[i]);
+            return RunUserProcess(argv[2], argv[3], argv[4], argv[5],
+                commandArguments, 7000);
         }
         if (argc >= 4 && std::wstring(argv[1]) == L"--capture") {
             try {
