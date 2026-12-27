@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <iostream>
 #include <string>
+#include <stdexcept>
+#include <cwchar>
 #include <vector>
 
 #pragma comment(lib, "userenv.lib")
@@ -39,29 +41,6 @@ public:
 private:
     HANDLE value_ = nullptr;
 };
-
-std::wstring WinError(const wchar_t* operation, DWORD error = GetLastError()) {
-    wchar_t* message = nullptr;
-    const DWORD size = FormatMessageW(
-        FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
-        nullptr, error, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
-        reinterpret_cast<LPWSTR>(&message), 0, nullptr);
-    std::wstring result = operation;
-    result += L" failed (";
-    result += std::to_wstring(error);
-    result += L")";
-    if (size && message) {
-        result += L": ";
-        result += message;
-        LocalFree(message);
-    }
-    return result;
-}
-
-void Check(BOOL ok, const wchar_t* operation) {
-    if (!ok) throw std::runtime_error("Win32 operation failed");
-    (void)operation;
-}
 
 std::wstring QuoteArgument(const std::wstring& value) {
     std::wstring quoted = L"\"";
@@ -306,10 +285,12 @@ int ChildProbe(const wchar_t* sentinelPath, unsigned short port) {
     HANDLE file = CreateFileW(sentinelPath, GENERIC_READ, FILE_SHARE_READ,
                               nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     const bool fileBlocked = file == INVALID_HANDLE_VALUE;
+    const DWORD fileError = fileBlocked ? GetLastError() : ERROR_SUCCESS;
     if (!fileBlocked) CloseHandle(file);
 
     WSADATA winsock{};
     bool networkBlocked = false;
+    int networkError = 0;
     if (WSAStartup(MAKEWORD(2, 2), &winsock) == 0) {
         SOCKET client = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         if (client != INVALID_SOCKET) {
@@ -317,8 +298,11 @@ int ChildProbe(const wchar_t* sentinelPath, unsigned short port) {
             target.sin_family = AF_INET;
             target.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
             target.sin_port = htons(port);
-            networkBlocked = connect(client, reinterpret_cast<sockaddr*>(&target),
-                                     sizeof(target)) == SOCKET_ERROR;
+            if (connect(client, reinterpret_cast<sockaddr*>(&target), sizeof(target)) == SOCKET_ERROR) {
+                networkError = WSAGetLastError();
+                networkBlocked = networkError == WSAEACCES ||
+                    networkError == WSAENETUNREACH || networkError == WSAEHOSTUNREACH;
+            }
             closesocket(client);
         }
         WSACleanup();
@@ -332,7 +316,7 @@ int ChildProbe(const wchar_t* sentinelPath, unsigned short port) {
     WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), result.data(),
               static_cast<DWORD>(result.size()), &written, nullptr);
 
-    return (isAppContainer && fileBlocked && networkBlocked) ? 0 : 2;
+    return (isAppContainer && fileBlocked && fileError == ERROR_ACCESS_DENIED && networkBlocked) ? 0 : 2;
 }
 
 int RunSelfTest() {
@@ -396,6 +380,7 @@ int RunSelfTest() {
             throw std::runtime_error("GetExitCodeProcess failed");
         if (exitCode != 0 || output.find("APPCONTAINER=1") == std::string::npos ||
             output.find("FILE_BLOCKED=1") == std::string::npos ||
+            output.find("FILE_ERROR=5\\n") == std::string::npos ||
             output.find("LOOPBACK_BLOCKED=1") == std::string::npos) {
             std::cerr << output;
             throw std::runtime_error("AppContainer filesystem/network restrictions were not proven");
@@ -441,7 +426,7 @@ int wmain(int argc, wchar_t** argv) {
     try {
         if (argc >= 2 && std::wstring(argv[1]) == L"--child-probe") {
             if (argc != 4) return 64;
-            return ChildProbe(argv[2], static_cast<unsigned short>(_wtoi(argv[3])));
+            return ChildProbe(argv[2], static_cast<unsigned short>(std::wcstoul(argv[3], nullptr, 10)));
         }
         if (argc >= 2 && std::wstring(argv[1]) == L"--child-sleep") {
             Sleep(60000);
