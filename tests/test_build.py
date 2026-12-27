@@ -75,7 +75,7 @@ class BuildPipelineTests(unittest.TestCase):
 
     def test_ci_checks_out_the_pull_request_head_commit(self) -> None:
         workflow = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
-        self.assertEqual(workflow.count("git init --object-format=sha256 ."), 4)
+        self.assertEqual(workflow.count("git init --object-format=sha256 ."), 5)
         self.assertEqual(workflow.count("git checkout --detach FETCH_HEAD"), 4)
         self.assertNotIn("actions/checkout@v4", workflow)
 
