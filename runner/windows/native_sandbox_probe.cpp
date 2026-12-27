@@ -13,7 +13,6 @@
 #include <iterator>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -735,7 +734,7 @@ int RunPrimitiveSelfTest() {
         ConfigureJob(killJob.get());
         auto sleeper = StartAppContainerProcess(
             executable, { L"--child-sleep" }, workspace, runtimeDirectory,
-            appContainerSid, killJob.get());
+            L"", appContainerSid, killJob.get());
         Sleep(250);
         killJob.reset();
         if (WaitForSingleObject(sleeper.process.get(), 3000) != WAIT_OBJECT_0)
