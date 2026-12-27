@@ -24,7 +24,7 @@ The Windows CI workflow now compiles a native probe and is designed to test the 
 
 Pinned x64 candidates are recorded in [`runner/windows/runtime-candidates.json`](../runner/windows/runtime-candidates.json): Python 3.15.3 embeddable, Node.js 26.15.1 LTS, and Zig 0.17.1 (`zig cc`). The published archives total roughly 150 MB before extraction and before Electron itself. The final installer can prune unused files only after tests prove which runtime assets are required.
 
-The probe tests, in a no-capability AppContainer, denial of a file outside its workspace, denial of a loopback network connection, omission of a parent-process secret from the child environment, and Job Object termination. A second probe runs Python and Node and compiles/runs a C program via Zig inside that same AppContainer. These are compatibility smoke tests, not a complete adversarial security review.
+The probe tests, in a no-capability AppContainer, denial of a file outside its workspace, denial of a loopback network connection, omission of a parent-process secret from the child environment, and Job Object termination. The Windows CI run has passed this primitive security test. Python 3.15.3 and Node.js 26.15.1 have also both executed and written their expected markers inside the AppContainer. Zig 0.17.1 passed archive SHA-256 verification, but the first `zig cc` invocation exited with code 1, so C compilation and execution are not yet proven. The current follow-up adds in-container stdout/stderr capture around the compiler to obtain the actual diagnostic. These are compatibility smoke tests, not a complete adversarial security review.
 
 ## Decision to validate
 
@@ -101,8 +101,9 @@ Only ship runtime files actually used by the locked versions of the app. Include
 - [x] Pin current x64 runtime candidates and archive hashes in `runner/windows/runtime-candidates.json`.
 - [x] Add a native Windows AppContainer + Job Object smoke-test executable.
 - [x] Add a Windows CI job to compile the probe and run the compatibility checks.
-- [ ] Confirm AppContainer process creation and no-network/no-outside-file restrictions on the Windows CI runner.
-- [ ] Confirm packaged Python, Node, Zig C compilation, and compiled C execution all work inside that AppContainer.
+- [x] Confirm AppContainer process creation and no-network/no-outside-file restrictions on the Windows CI runner (primitive smoke test passed).
+- [x] Confirm packaged Python and Node execute inside that AppContainer.
+- [ ] Confirm Zig C compilation and compiled C execution inside that AppContainer (Zig compiler currently exits with code 1; diagnostics are being captured in the follow-up).
 - [ ] Verify signatures, redistribute licenses, third-party notices, and an SBOM for the exact final runtime payload.
 - **Gate:** all three languages execute inside the restricted context on a clean Windows machine with no Docker, WSL, Python, Node, or compiler installed. CI is a necessary gate, not a substitute for a final clean-machine check.
 
@@ -145,7 +146,7 @@ Only ship runtime files actually used by the locked versions of the app. Include
 
 ## Current implementation artifacts
 
-- `runner/windows/native_sandbox_probe.cpp`: native AppContainer/Job Object and packaged-runtime proof harness.
+- `runner/windows/native_sandbox_probe.cpp`: native AppContainer/Job Object and packaged-runtime proof harness, including a restricted child wrapper for compiler diagnostic capture.
 - `runner/windows/CMakeLists.txt`: MSVC build and CTest registration.
 - `.github/workflows/build.yml`: `windows-native-sandbox-probe` job on `windows-2022` downloads and hash-checks the pinned archives before invoking the runtime proof.
 - `runner/windows/runtime-candidates.json`: version, URL, hash, size, and licensing review metadata.
