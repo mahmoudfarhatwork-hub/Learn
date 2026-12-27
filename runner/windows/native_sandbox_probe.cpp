@@ -631,12 +631,12 @@ int wmain(int argc, wchar_t** argv) {
             if (argc != 4) return 64;
             return ChildProbe(argv[2], static_cast<unsigned short>(std::wcstoul(argv[3], nullptr, 10)));
         }
-        if (argc >= 2 && std::wstring(argv[1]) == L"--child-sleep") {
+        if (argc == 2 && std::wstring(argv[1]) == L"--child-sleep") {
             Sleep(60000);
             return 0;
         }
         if (argc == 2 && std::wstring(argv[1]) == L"--self-test") return RunPrimitiveSelfTest();
-        if (argc == 2 && std::wstring(argv[1]) == L"--prepare-runtime-root") {
+        if (argc == 3 && std::wstring(argv[1]) == L"--prepare-runtime-root") {
             PrepareRuntimeRoot(argv[2]);
             return 0;
         }
