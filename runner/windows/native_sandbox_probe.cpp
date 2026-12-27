@@ -478,7 +478,8 @@ int ChildProbe(const wchar_t* sentinelPath, unsigned short port, const std::wstr
                     }
                 }
                 networkBlocked = networkError == WSAEACCES ||
-                    networkError == WSAENETUNREACH || networkError == WSAEHOSTUNREACH ||\n                    networkError == WSAETIMEDOUT;
+                    networkError == WSAENETUNREACH || networkError == WSAEHOSTUNREACH ||
+                    networkError == WSAETIMEDOUT;
             }
             closesocket(client);
         } else {
