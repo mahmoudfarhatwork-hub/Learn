@@ -272,6 +272,98 @@ int RunCapturedProcess(const std::wstring& resultPath,
         throw std::runtime_error("Could not create compiler diagnostic log: " + std::to_string(error));
     }
 
+    // Capture the exact Windows path forms visible to an AppContainer before
+    // asking Zig to resolve its own executable path.
+    auto wideToUtf8 = [](const std::wstring& value) -> std::string {
+        if (value.empty()) return {};
+        const int required = WideCharToMultiByte(CP_UTF8, 0, value.data(),
+            static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
+        if (required <= 0) return "<wide-to-utf8-failed>";
+        std::string converted(static_cast<size_t>(required), '\\0');
+        const int written = WideCharToMultiByte(CP_UTF8, 0, value.data(),
+            static_cast<int>(value.size()), converted.data(), required, nullptr, nullptr);
+        if (written != required) return "<wide-to-utf8-failed>";
+        return converted;
+    };
+    std::string pathDiagnostics;
+    wchar_t wrapperImage[MAX_PATH * 4]{};
+    SetLastError(ERROR_SUCCESS);
+    const DWORD wrapperImageLength = GetModuleFileNameW(nullptr, wrapperImage,
+        static_cast<DWORD>(std::size(wrapperImage)));
+    pathDiagnostics += "WRAPPER_GETMODULEFILENAME_LENGTH=" +
+        std::to_string(wrapperImageLength) + " ERROR=" + std::to_string(GetLastError()) + "\\n";
+    if (wrapperImageLength > 0 && wrapperImageLength < std::size(wrapperImage)) {
+        pathDiagnostics += "WRAPPER_IMAGE_PATH=" +
+            wideToUtf8(std::wstring(wrapperImage, wrapperImageLength)) + "\\n";
+    }
+
+    HANDLE zigFileRaw = CreateFileW(executable.c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    DWORD zigOpenError = zigFileRaw == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+    pathDiagnostics += "ZIG_SELF_OPEN_ERROR=" + std::to_string(zigOpenError) + "\\n";
+    if (zigFileRaw != INVALID_HANDLE_VALUE) {
+        Handle zigFile(zigFileRaw);
+
+        wchar_t finalPath[MAX_PATH * 4]{};
+        SetLastError(ERROR_SUCCESS);
+        const DWORD finalPathLength = GetFinalPathNameByHandleW(zigFile.get(),
+            finalPath, static_cast<DWORD>(std::size(finalPath)),
+            FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        const DWORD finalPathError = finalPathLength == 0 ? GetLastError() : ERROR_SUCCESS;
+        pathDiagnostics += "ZIG_FINAL_PATH_LENGTH=" + std::to_string(finalPathLength) +
+            " ERROR=" + std::to_string(finalPathError) + "\\n";
+        if (finalPathLength > 0 && finalPathLength < std::size(finalPath)) {
+            pathDiagnostics += "ZIG_FINAL_DOS_PATH=" +
+                wideToUtf8(std::wstring(finalPath, finalPathLength)) + "\\n";
+        }
+
+        using NtQueryObjectFn = LONG (NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        auto ntQueryObject = ntdll ? reinterpret_cast<NtQueryObjectFn>(
+            GetProcAddress(ntdll, "NtQueryObject")) : nullptr;
+        pathDiagnostics += std::string("NTQUERYOBJECT_AVAILABLE=") +
+            (ntQueryObject ? "1\\n" : "0\\n");
+        if (ntQueryObject) {
+            struct NativeUnicodeString {
+                USHORT Length;
+                USHORT MaximumLength;
+                PWSTR Buffer;
+            };
+            struct NativeObjectNameInformation {
+                NativeUnicodeString Name;
+            };
+            std::vector<unsigned char> objectNameBuffer(32768);
+            ULONG requiredBytes = 0;
+            LONG status = ntQueryObject(zigFile.get(), 1, objectNameBuffer.data(),
+                static_cast<ULONG>(objectNameBuffer.size()), &requiredBytes);
+            pathDiagnostics += "NTQUERYOBJECT_STATUS=" + std::to_string(
+                static_cast<unsigned long>(status)) + " REQUIRED=" +
+                std::to_string(requiredBytes) + "\\n";
+            if (status >= 0) {
+                auto* nameInfo = reinterpret_cast<NativeObjectNameInformation*>(
+                    objectNameBuffer.data());
+                if (nameInfo->Name.Buffer && nameInfo->Name.Length > 0 &&
+                    (nameInfo->Name.Length % sizeof(wchar_t)) == 0 &&
+                    nameInfo->Name.Length <= objectNameBuffer.size()) {
+                    const size_t chars = nameInfo->Name.Length / sizeof(wchar_t);
+                    pathDiagnostics += "ZIG_NT_OBJECT_NAME=" +
+                        wideToUtf8(std::wstring(nameInfo->Name.Buffer, chars)) + "\\n";
+                } else {
+                    pathDiagnostics += "ZIG_NT_OBJECT_NAME=<invalid-unicode-string>\\n";
+                }
+            }
+        }
+    }
+
+    DWORD diagnosticBytes = 0;
+    if (!pathDiagnostics.empty() &&
+        (!WriteFile(logFile.get(), pathDiagnostics.data(),
+            static_cast<DWORD>(pathDiagnostics.size()), &diagnosticBytes, nullptr) ||
+         diagnosticBytes != static_cast<DWORD>(pathDiagnostics.size()))) {
+        throw std::runtime_error("Could not write AppContainer executable-path diagnostics");
+    }
+
     HANDLE inputReadRaw = nullptr;
     HANDLE inputWriteRaw = nullptr;
     if (!CreatePipe(&inputReadRaw, &inputWriteRaw, &inheritable, 0))
