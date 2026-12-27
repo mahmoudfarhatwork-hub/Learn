@@ -111,6 +111,12 @@ void GrantSidAccess(const std::wstring& path, PSID sid, DWORD permissions, bool 
     if (status != ERROR_SUCCESS) throw std::runtime_error("Could not update access control list");
 }
 
+void GrantAppContainerReadExecute(const std::wstring& path, PSID appContainerSid,
+                                  bool inheritToChildren) {
+    GrantSidAccess(path, appContainerSid,
+                   FILE_GENERIC_READ | FILE_GENERIC_EXECUTE, inheritToChildren);
+}
+
 void PrepareRuntimeRoot(const std::wstring& path) {
     DWORD attributes = GetFileAttributesW(path.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES) {
