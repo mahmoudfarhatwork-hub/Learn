@@ -880,7 +880,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (argc == 6 && std::wstring(argv[1]) == L"--runtime-test")
             return RunPackagedRuntimes(argv[2], argv[3], argv[4], argv[5]);
-        std::wcerr << L"Usage: nyxlearn_sandbox_probe.exe --self-test | --prepare-runtime-root PATH | --runtime-test PYTHON NODE ZIG\n";
+        std::wcerr << L"Usage: nyxlearn_sandbox_probe.exe --self-test | --prepare-runtime-root PATH | --runtime-test PYTHON NODE TCC TCC_LIBRARY_DIRECTORY\n";
         return 64;
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << "\n";
