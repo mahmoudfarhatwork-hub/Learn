@@ -166,8 +166,18 @@ jobs:
         run: |
           ctest --test-dir build/windows-sandbox-probe -C Release --output-on-failure
 
+      - name: Prepare pinned MSYS2 UCRT64 package environment
+        id: msys2
+        uses: msys2/setup-msys2@v2.33.0
+        with:
+          msystem: UCRT64
+          update: false
+          cache: false
+
       - name: Download, hash-check, and stage app-local runtimes
         shell: pwsh
+        env:
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
         run: |
           $ErrorActionPreference = 'Stop'
           $downloadRoot = Join-Path $PWD 'build/phase0/downloads'
@@ -190,12 +200,6 @@ jobs:
               Url = 'https://nodejs.org/dist/v26.15.1/node-v26.15.1-win-x64.zip'
               Sha256 = 'd2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e'
               Destination = (Join-Path $runtimeRoot 'node')
-            },
-            @{
-              Name = 'zig-x86_64-windows-0.17.1.zip'
-              Url = 'https://ziglang.org/download/0.17.1/zig-x86_64-windows-0.17.1.zip'
-              Sha256 = 'b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e'
-              Destination = (Join-Path $runtimeRoot 'zig')
             }
           )
 
@@ -211,13 +215,61 @@ jobs:
             Write-Host "Verified $($archive.Name)"
           }
 
-          $python = Get-ChildItem -Path (Join-Path $runtimeRoot 'python') -Filter 'python.exe' -File -Recurse | Select-Object -First 1
-          $node = Get-ChildItem -Path (Join-Path $runtimeRoot 'node') -Filter 'node.exe' -File -Recurse | Select-Object -First 1
-          $zig = Get-ChildItem -Path (Join-Path $runtimeRoot 'zig') -Filter 'zig.exe' -File -Recurse | Select-Object -First 1
-          if (-not $python -or -not $node -or -not $zig) {
-            throw 'One or more runtime executables were not found after extraction.'
+          # Install the exact MSYS2 UCRT64 package pinned by runtime-candidates.json.
+          $tccPackageName = 'mingw-w64-ucrt-x86_64-tcc-0.9.27.r1485.g79ba9908-1-any.pkg.tar.zst'
+          $tccPackageUrl = "https://mirror.msys2.org/mingw/ucrt64/$tccPackageName"
+          $tccPackageSha256 = '8d36a43146ef9e48b437d4d645192eeeeceba010639a80ac210b00971381e264'
+          $tccPackage = Join-Path $downloadRoot $tccPackageName
+          Invoke-WebRequest -Uri $tccPackageUrl -OutFile $tccPackage
+          $actualTccHash = (Get-FileHash -Path $tccPackage -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualTccHash -ne $tccPackageSha256) {
+            throw "SHA-256 mismatch for $($tccPackageName): $actualTccHash"
+          }
+          Invoke-WebRequest -Uri "$tccPackageUrl.sig" -OutFile "$tccPackage.sig"
+
+          $msys2Root = $env:MSYS2_LOCATION
+          if ([string]::IsNullOrWhiteSpace($msys2Root)) {
+            throw 'MSYS2 setup did not return its installation directory.'
+          }
+          $env:MSYSTEM = 'UCRT64'
+          $msysBash = Join-Path $msys2Root 'usr/bin/bash.exe'
+          $msysCygpath = Join-Path $msys2Root 'usr/bin/cygpath.exe'
+          if (-not (Test-Path $msysBash) -or -not (Test-Path $msysCygpath)) {
+            throw 'MSYS2 UCRT64 tools were not found.'
+          }
+          $tccPackageUnix = (& $msysCygpath -u $tccPackage).Trim()
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($tccPackageUnix)) {
+            throw 'Could not convert the pinned TinyCC package path for pacman.'
+          }
+          & $msysBash -lc "pacman --noconfirm -U '$tccPackageUnix'"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install the pinned TinyCC package.' }
+
+          $installedTcc = (& $msysBash -lc 'pacman -Q mingw-w64-ucrt-x86_64-tcc').Trim()
+          $expectedTcc = 'mingw-w64-ucrt-x86_64-tcc 0.9.27.r1485.g79ba9908-1'
+          if ($LASTEXITCODE -ne 0 -or $installedTcc -ne $expectedTcc) {
+            throw "Unexpected TinyCC package version: $installedTcc"
           }
 
-          & $probe --runtime-test $python.FullName $node.FullName $zig.FullName
+          $ucrtRoot = Join-Path $msys2Root 'ucrt64'
+          $tccRoot = Join-Path $runtimeRoot 'tcc'
+          $tccBin = Join-Path $tccRoot 'bin'
+          $tccLibDirectory = Join-Path $tccRoot 'lib/tcc'
+          New-Item -ItemType Directory -Force -Path $tccBin, $tccLibDirectory | Out-Null
+          Copy-Item -Path (Join-Path $ucrtRoot 'bin/tcc.exe') -Destination $tccBin -Force
+          Copy-Item -Path (Join-Path $ucrtRoot 'bin/libtcc.dll') -Destination $tccBin -Force
+          Copy-Item -Path (Join-Path $ucrtRoot 'lib/tcc/*') -Destination $tccLibDirectory -Recurse -Force
+          $tccLicense = Join-Path $ucrtRoot 'share/licenses/tcc/COPYING'
+          if (-not (Test-Path $tccLicense)) { throw 'TinyCC LGPL license text is missing.' }
+          Copy-Item -Path $tccLicense -Destination (Join-Path $tccRoot 'COPYING') -Force
+
+          $python = Get-ChildItem -Path (Join-Path $runtimeRoot 'python') -Filter 'python.exe' -File -Recurse | Select-Object -First 1
+          $node = Get-ChildItem -Path (Join-Path $runtimeRoot 'node') -Filter 'node.exe' -File -Recurse | Select-Object -First 1
+          $tcc = Join-Path $tccBin 'tcc.exe'
+          if (-not $python -or -not $node -or -not (Test-Path $tcc) -or
+              -not (Test-Path (Join-Path $tccBin 'libtcc.dll'))) {
+            throw 'One or more packaged runtimes were not found after staging.'
+          }
+
+          & $probe --runtime-test $python.FullName $node.FullName $tcc $tccLibDirectory
           if ($LASTEXITCODE -ne 0) { throw 'One or more runtimes failed inside AppContainer.' }
 
