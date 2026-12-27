@@ -272,15 +272,21 @@ int RunCapturedProcess(const std::wstring& resultPath,
         throw std::runtime_error("Could not create compiler diagnostic log: " + std::to_string(error));
     }
 
-    Handle nullInput(CreateFileW(L"NUL", GENERIC_READ,
-        FILE_SHARE_READ | FILE_SHARE_WRITE, &inheritable, OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL, nullptr));
-    if (!nullInput) throw std::runtime_error("Could not open null input for compiler process");
+    HANDLE inputReadRaw = nullptr;
+    HANDLE inputWriteRaw = nullptr;
+    if (!CreatePipe(&inputReadRaw, &inputWriteRaw, &inheritable, 0))
+        throw std::runtime_error("Could not create compiler stdin pipe: " +
+            std::to_string(GetLastError()));
+    Handle inputRead(inputReadRaw);
+    Handle inputWrite(inputWriteRaw);
+    if (!SetHandleInformation(inputWrite.get(), HANDLE_FLAG_INHERIT, 0))
+        throw std::runtime_error("Could not protect compiler stdin pipe writer: " +
+            std::to_string(GetLastError()));
 
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     startup.dwFlags = STARTF_USESTDHANDLES;
-    startup.hStdInput = nullInput.get();
+    startup.hStdInput = inputRead.get();
     startup.hStdOutput = logFile.get();
     startup.hStdError = logFile.get();
 
@@ -298,7 +304,8 @@ int RunCapturedProcess(const std::wstring& resultPath,
         CREATE_NO_WINDOW, nullptr, nullptr, &startup, &processInfo);
     const DWORD createError = created ? ERROR_SUCCESS : GetLastError();
     logFile.reset();
-    nullInput.reset();
+    inputRead.reset();
+    inputWrite.reset(); // EOF is delivered to the compiler as soon as it starts.
 
     if (!created) {
         WriteTextFile(resultPath, "CreateProcessW for compiler failed: " + std::to_string(createError));
