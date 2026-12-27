@@ -232,7 +232,7 @@ std::string ReadTextFile(const std::wstring& path) {
     LARGE_INTEGER size{};
     if (!GetFileSizeEx(file.get(), &size) || size.QuadPart < 0 || size.QuadPart > 8192)
         return {};
-    std::string contents(static_cast<size_t>(size.QuadPart), '\\0');
+    std::string contents(static_cast<size_t>(size.QuadPart), '\0');
     DWORD read = 0;
     if (!contents.empty() && (!ReadFile(file.get(), contents.data(),
             static_cast<DWORD>(contents.size()), &read, nullptr) ||
@@ -381,7 +381,7 @@ SOCKET StartLoopbackListener(unsigned short& port) {
     return listener;
 }
 
-int ChildProbe(const wchar_t* sentinelPath, unsigned short port) {
+int ChildProbe(const wchar_t* sentinelPath, unsigned short port, const std::wstring& resultPath) {
     HANDLE token = nullptr;
     BOOL isAppContainer = FALSE;
     if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
@@ -465,9 +465,7 @@ int ChildProbe(const wchar_t* sentinelPath, unsigned short port) {
         "ENVIRONMENT_ISOLATED=" + (environmentIsolated ? "1\n" : "0\n") +
         "LOOPBACK_BLOCKED=" + (networkBlocked ? "1\n" : "0\n") +
         "NETWORK_ERROR=" + std::to_string(networkError) + "\n";
-    DWORD written = 0;
-    WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), result.data(),
-              static_cast<DWORD>(result.size()), &written, nullptr);
+    WriteTextFile(resultPath, result);
     return (isAppContainer && fileBlocked && fileError == ERROR_ACCESS_DENIED &&
         environmentIsolated && networkBlocked) ? 0 : 2;
 }
@@ -489,6 +487,7 @@ void RequireSuccessfulRun(const std::wstring& executable,
     const std::wstring& runtimePath,
     PSID appContainerSid,
     DWORD timeoutMs,
+    const std::wstring& resultPath,
     const std::string& expected,
     bool compilerMode = false) {
     Handle job(CreateJobObjectW(nullptr, nullptr));
@@ -496,11 +495,14 @@ void RequireSuccessfulRun(const std::wstring& executable,
     ConfigureJob(job.get(), compilerMode);
     auto process = StartAppContainerProcess(executable, arguments, workspace, runtimePath, appContainerSid, job.get());
     auto result = WaitAndCollect(process, job.get(), timeoutMs);
-    if (result.timedOut || result.exitCode != 0 || result.output.find(expected) == std::string::npos) {
+    result.output = resultPath.empty() ? std::string{} : ReadTextFile(resultPath);
+    if (result.timedOut || result.exitCode != 0 ||
+        (!expected.empty() && result.output.find(expected) == std::string::npos)) {
+        std::cerr << "timed_out=" << result.timedOut << " exit_code=" << result.exitCode << "\n";
         std::cerr << result.output;
-        throw std::runtime_error("Packaged runtime probe failed: timeout, non-zero exit, or expected output marker missing.");
+        throw std::runtime_error("Packaged runtime probe failed: timeout, non-zero exit, or expected marker missing.");
     }
-    std::cout << expected << "\n";
+    if (!expected.empty()) std::cout << result.output << "\n";
 }
 
 int RunPrimitiveSelfTest() {
@@ -554,16 +556,19 @@ int RunPrimitiveSelfTest() {
         if (!job) throw std::runtime_error("CreateJobObject failed");
         ConfigureJob(job.get());
 
+        const std::wstring probeOutput = workspace + L"\\probe-output.txt";
         auto process = StartAppContainerProcess(
-            executable, { L"--child-probe", sentinel, std::to_wstring(port) },
+            executable, { L"--child-probe", sentinel, std::to_wstring(port), probeOutput },
             workspace, runtimeDirectory, appContainerSid, job.get());
         auto result = WaitAndCollect(process, job.get(), 7000);
+        result.output = ReadTextFile(probeOutput);
         if (result.timedOut || result.exitCode != 0 ||
             result.output.find("APPCONTAINER=1") == std::string::npos ||
             result.output.find("FILE_BLOCKED=1") == std::string::npos ||
             result.output.find("FILE_ERROR=5\n") == std::string::npos ||
             result.output.find("ENVIRONMENT_ISOLATED=1") == std::string::npos ||
             result.output.find("LOOPBACK_BLOCKED=1") == std::string::npos) {
+            std::cerr << "timed_out=" << result.timedOut << " exit_code=" << result.exitCode << "\n";
             std::cerr << result.output;
             throw std::runtime_error("AppContainer filesystem/network restrictions were not proven");
         }
@@ -637,18 +642,24 @@ int RunPackagedRuntimes(const std::wstring& pythonExe,
         GrantWorkspaceParentTraversal(root, appContainerSid);
         GrantWorkspaceAccess(workspace, appContainerSid);
 
-        RequireSuccessfulRun(pythonExe, { L"-I", L"-B", L"-c", L"print('NYX_PYTHON_OK')" },
-            workspace, runtimePath, appContainerSid, 20000, "NYX_PYTHON_OK");
-        RequireSuccessfulRun(nodeExe, { L"-e", L"console.log('NYX_NODE_OK')" },
-            workspace, runtimePath, appContainerSid, 20000, "NYX_NODE_OK");
+        const std::wstring markerFile = workspace + L"\\nyx-result.txt";
+        RequireSuccessfulRun(pythonExe, { L"-I", L"-B", L"-c",
+            L"from pathlib import Path; Path('nyx-result.txt').write_text('NYX_PYTHON_OK', encoding='ascii')" },
+            workspace, runtimePath, appContainerSid, 20000, markerFile, "NYX_PYTHON_OK");
+        DeleteFileW(markerFile.c_str());
+        RequireSuccessfulRun(nodeExe, { L"-e",
+            L"require('fs').writeFileSync('nyx-result.txt','NYX_NODE_OK')" },
+            workspace, runtimePath, appContainerSid, 20000, markerFile, "NYX_NODE_OK");
+        DeleteFileW(markerFile.c_str());
 
         const std::wstring source = workspace + L"\\nyx_c_probe.c";
         const std::wstring output = workspace + L"\\nyx_c_probe.exe";
-        WriteTextFile(source, "#include <stdio.h>\nint main(void) { puts(\"NYX_C_OK\"); return 0; }\n");
+        WriteTextFile(source, "#include <stdio.h>\nint main(void) { FILE *f=fopen(\"nyx-result.txt\",\"w\"); if(!f) return 2; fputs(\"NYX_C_OK\",f); fclose(f); return 0; }\n");
         RequireSuccessfulRun(zigExe, { L"cc", L"-target", L"x86_64-windows-gnu",
             L"-O1", L"-o", output, source },
-            workspace, runtimePath, appContainerSid, 90000, "", true);
-        RequireSuccessfulRun(output, {}, workspace, runtimePath, appContainerSid, 15000, "NYX_C_OK");
+            workspace, runtimePath, appContainerSid, 90000, L"", "", true);
+        RequireSuccessfulRun(output, {}, workspace, runtimePath, appContainerSid,
+            15000, markerFile, "NYX_C_OK");
 
         DeleteAppContainerProfile(profileName.c_str());
         FreeSid(appContainerSid);
@@ -671,8 +682,9 @@ int RunPackagedRuntimes(const std::wstring& pythonExe,
 int wmain(int argc, wchar_t** argv) {
     try {
         if (argc >= 2 && std::wstring(argv[1]) == L"--child-probe") {
-            if (argc != 4) return 64;
-            return ChildProbe(argv[2], static_cast<unsigned short>(std::wcstoul(argv[3], nullptr, 10)));
+            if (argc != 5) return 64;
+            return ChildProbe(argv[2],
+                static_cast<unsigned short>(std::wcstoul(argv[3], nullptr, 10)), argv[4]);
         }
         if (argc == 2 && std::wstring(argv[1]) == L"--child-sleep") {
             Sleep(60000);
