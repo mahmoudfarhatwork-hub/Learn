@@ -247,10 +247,11 @@ int RunCapturedProcess(const std::wstring& resultPath,
     DWORD timeoutMs) {
     HANDLE token = nullptr;
     DWORD appContainerValue = 0;
+    DWORD tokenInformationBytes = 0;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
         throw std::runtime_error("Capture wrapper could not query its process token");
     const BOOL tokenRead = GetTokenInformation(token, TokenIsAppContainer,
-        &appContainerValue, sizeof(appContainerValue), nullptr);
+        &appContainerValue, sizeof(appContainerValue), &tokenInformationBytes);
     const DWORD tokenError = tokenRead ? ERROR_SUCCESS : GetLastError();
     CloseHandle(token);
     if (!tokenRead || appContainerValue == 0) {
