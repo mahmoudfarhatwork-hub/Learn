@@ -183,7 +183,7 @@ jobs:
           $downloadRoot = Join-Path $PWD 'build/phase0/downloads'
           $runtimeRoot = Join-Path $PWD 'build/phase0/runtimes'
           New-Item -ItemType Directory -Force -Path $downloadRoot, $runtimeRoot | Out-Null
-          $probe = Join-Path $PWD 'build/windows-sandbox-probe/Release/nyxlearn_sandbox_probe.exe'
+          $probe = Join-Path $PWD 'build/windows-sandbox-probe/Release/nyxlearn-native-runner.exe'
 
           & $probe --prepare-runtime-root $runtimeRoot
           if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the app-container-readable runtime root.' }
