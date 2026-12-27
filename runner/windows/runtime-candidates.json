@@ -44,7 +44,7 @@
       "version": "0.9.27.r1485.g79ba9908-1",
       "distribution": "MSYS2 UCRT64 package",
       "archive": "mingw-w64-ucrt-x86_64-tcc-0.9.27.r1485.g79ba9908-1-any.pkg.tar.zst",
-      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-tcc-0.9.27.r1485.g79ba9908-1-any.pkg.tar.zst",
+      "url": "https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-tcc-0.9.27.r1485.g79ba9908-1-any.pkg.tar.zst",
       "sha256": "8d36a43146ef9e48b437d4d645192eeeeceba010639a80ac210b00971381e264",
       "published_archive_size": "0.55 MB",
       "installed_size": "1.95 MB",
@@ -56,7 +56,8 @@
         "Pinned to the exact MSYS2 UCRT64 package archive and SHA-256 rather than relying on a floating package update.",
         "CI should verify the archive hash and install the exact package into a temporary MSYS2 UCRT64 environment.",
         "The proof must compile a C program and execute the resulting PE inside the same no-capability AppContainer and Job Object.",
-        "LGPL source, notices, relinking and redistribution obligations require release review before shipping."
+        "LGPL source, notices, relinking and redistribution obligations require release review before shipping.",
+        "The CI download uses the primary MSYS2 repository directly to avoid geo-redirect mirror challenge pages."
       ]
     }
   ],
