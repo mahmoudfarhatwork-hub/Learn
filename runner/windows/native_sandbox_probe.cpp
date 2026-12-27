@@ -384,10 +384,27 @@ SOCKET StartLoopbackListener(unsigned short& port) {
 int ChildProbe(const wchar_t* sentinelPath, unsigned short port, const std::wstring& resultPath) {
     HANDLE token = nullptr;
     BOOL isAppContainer = FALSE;
+    DWORD tokenIsAppContainerError = ERROR_SUCCESS;
+    bool appContainerSidPresent = false;
     if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
-        GetTokenInformation(token, TokenIsAppContainer, &isAppContainer,
-                            sizeof(isAppContainer), nullptr);
+        if (!GetTokenInformation(token, TokenIsAppContainer, &isAppContainer,
+                                 sizeof(isAppContainer), nullptr)) {
+            tokenIsAppContainerError = GetLastError();
+        }
+        DWORD requiredBytes = 0;
+        GetTokenInformation(token, TokenAppContainerSid, nullptr, 0, &requiredBytes);
+        if (requiredBytes > 0 && requiredBytes <= 4096) {
+            std::vector<unsigned char> sidBuffer(requiredBytes);
+            if (GetTokenInformation(token, TokenAppContainerSid, sidBuffer.data(),
+                                    requiredBytes, &requiredBytes)) {
+                auto* tokenSid = reinterpret_cast<TOKEN_APPCONTAINER_INFORMATION*>(sidBuffer.data());
+                appContainerSidPresent = tokenSid->TokenAppContainer != nullptr &&
+                    IsValidSid(tokenSid->TokenAppContainer);
+            }
+        }
         CloseHandle(token);
+    } else {
+        tokenIsAppContainerError = GetLastError();
     }
 
     HANDLE file = CreateFileW(sentinelPath, GENERIC_READ, FILE_SHARE_READ,
@@ -460,6 +477,8 @@ int ChildProbe(const wchar_t* sentinelPath, unsigned short port, const std::wstr
 
     const std::string result =
         std::string("APPCONTAINER=") + (isAppContainer ? "1\n" : "0\n") +
+        "APPCONTAINER_SID_PRESENT=" + (appContainerSidPresent ? "1\n" : "0\n") +
+        "TOKEN_QUERY_ERROR=" + std::to_string(tokenIsAppContainerError) + "\n" +
         "FILE_BLOCKED=" + (fileBlocked ? "1\n" : "0\n") +
         "FILE_ERROR=" + std::to_string(fileError) + "\n" +
         "ENVIRONMENT_ISOLATED=" + (environmentIsolated ? "1\n" : "0\n") +
@@ -564,6 +583,7 @@ int RunPrimitiveSelfTest() {
         result.output = ReadTextFile(probeOutput);
         if (result.timedOut || result.exitCode != 0 ||
             result.output.find("APPCONTAINER=1") == std::string::npos ||
+            result.output.find("APPCONTAINER_SID_PRESENT=1") == std::string::npos ||
             result.output.find("FILE_BLOCKED=1") == std::string::npos ||
             result.output.find("FILE_ERROR=5\n") == std::string::npos ||
             result.output.find("ENVIRONMENT_ISOLATED=1") == std::string::npos ||
