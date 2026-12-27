@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.24)
 project(nyxlearn_windows_sandbox_probe LANGUAGES CXX)
 
 add_executable(nyxlearn_sandbox_probe native_sandbox_probe.cpp)
+set_target_properties(nyxlearn_sandbox_probe PROPERTIES OUTPUT_NAME "nyxlearn-native-runner")
 target_compile_features(nyxlearn_sandbox_probe PRIVATE cxx_std_17)
 target_compile_definitions(nyxlearn_sandbox_probe PRIVATE UNICODE _UNICODE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
 target_link_libraries(nyxlearn_sandbox_probe PRIVATE userenv advapi32 ws2_32)
