@@ -304,7 +304,7 @@ LaunchedProcess StartAppContainerProcess(
         commandLine += QuoteArgument(argument);
     }
     std::vector<wchar_t> mutableCommand(commandLine.begin(), commandLine.end());
-    mutableCommand.push_back(L'\\0');
+    mutableCommand.push_back(L'\0');
     auto environment = BuildRestrictedEnvironment(workingDirectory, runtimePath);
 
     PROCESS_INFORMATION processInfo{};
