@@ -136,3 +136,88 @@ jobs:
           NYX_RUNNER_DOCKER_TESTS: "1"
           NYX_RUNNER_IMAGE: "nyxlearn-sandbox:ci"
         run: python -m unittest discover -s tests -p "test_sandbox_docker.py" -v
+
+  windows-native-sandbox-probe:
+    name: Native Windows AppContainer runtime probe
+    runs-on: windows-2022
+    needs: quality
+    steps:
+      - name: Checkout SHA-256 Git repository
+        shell: bash
+        env:
+          SOURCE_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          SOURCE_REF: ${{ github.head_ref || github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${SOURCE_REPOSITORY}.git"
+          AUTH_HEADER="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\r\n')"
+          git -c "http.extraheader=AUTHORIZATION: basic ${AUTH_HEADER}" fetch --no-tags --depth=1 origin "$SOURCE_REF"
+          git checkout --detach FETCH_HEAD
+
+      - name: Configure and compile native probe
+        shell: pwsh
+        run: |
+          cmake -S runner/windows -B build/windows-sandbox-probe -A x64
+          cmake --build build/windows-sandbox-probe --config Release --parallel
+
+      - name: Verify AppContainer filesystem, network, environment, and Job Object boundaries
+        shell: pwsh
+        run: |
+          ctest --test-dir build/windows-sandbox-probe -C Release --output-on-failure
+
+      - name: Download, hash-check, and stage app-local runtimes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $downloadRoot = Join-Path $PWD 'build/phase0/downloads'
+          $runtimeRoot = Join-Path $PWD 'build/phase0/runtimes'
+          New-Item -ItemType Directory -Force -Path $downloadRoot, $runtimeRoot | Out-Null
+          $probe = Join-Path $PWD 'build/windows-sandbox-probe/Release/nyxlearn_sandbox_probe.exe'
+
+          & $probe --prepare-runtime-root $runtimeRoot
+          if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the app-container-readable runtime root.' }
+
+          $archives = @(
+            @{
+              Name = 'python-3.15.3-embed-amd64.zip'
+              Url = 'https://www.python.org/ftp/python/3.15.3/python-3.15.3-embed-amd64.zip'
+              Sha256 = '7a81e95e5d28752c0a22b3eb6511738ce22749c78d58785bcd41678477b1be50'
+              Destination = (Join-Path $runtimeRoot 'python')
+            },
+            @{
+              Name = 'node-v26.15.1-win-x64.zip'
+              Url = 'https://nodejs.org/dist/v26.15.1/node-v26.15.1-win-x64.zip'
+              Sha256 = 'd2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e'
+              Destination = (Join-Path $runtimeRoot 'node')
+            },
+            @{
+              Name = 'zig-x86_64-windows-0.17.1.zip'
+              Url = 'https://ziglang.org/download/0.17.1/zig-x86_64-windows-0.17.1.zip'
+              Sha256 = 'b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e'
+              Destination = (Join-Path $runtimeRoot 'zig')
+            }
+          )
+
+          foreach ($archive in $archives) {
+            $file = Join-Path $downloadRoot $archive.Name
+            Invoke-WebRequest -Uri $archive.Url -OutFile $file
+            $actual = (Get-FileHash -Path $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $archive.Sha256) {
+              throw "SHA-256 mismatch for $($archive.Name): $actual"
+            }
+            New-Item -ItemType Directory -Force -Path $archive.Destination | Out-Null
+            Expand-Archive -Path $file -DestinationPath $archive.Destination -Force
+            Write-Host "Verified $($archive.Name)"
+          }
+
+          $python = Get-ChildItem -Path (Join-Path $runtimeRoot 'python') -Filter 'python.exe' -File -Recurse | Select-Object -First 1
+          $node = Get-ChildItem -Path (Join-Path $runtimeRoot 'node') -Filter 'node.exe' -File -Recurse | Select-Object -First 1
+          $zig = Get-ChildItem -Path (Join-Path $runtimeRoot 'zig') -Filter 'zig.exe' -File -Recurse | Select-Object -First 1
+          if (-not $python -or -not $node -or -not $zig) {
+            throw 'One or more runtime executables were not found after extraction.'
+          }
+
+          & $probe --runtime-test $python.FullName $node.FullName $zig.FullName
+          if ($LASTEXITCODE -ne 0) { throw 'One or more runtimes failed inside AppContainer.' }
+
