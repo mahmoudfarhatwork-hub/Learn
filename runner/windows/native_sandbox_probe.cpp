@@ -904,12 +904,12 @@ int RunPackagedRuntimes(const std::wstring& pythonExe,
         const std::wstring wrapper = workspace + L"\\nyxlearn_capture_wrapper.exe";
         const std::wstring compilerLog = workspace + L"\\tcc-compiler.log";
         WriteTextFile(source,
-            "#include <stdio.h>\\n"
-            "static int nyx_anchor = 0x4e5958;\\n"
-            "static int * volatile nyx_anchor_ptr = &nyx_anchor;\\n"
+            "#include <stdio.h>\n"
+            "static int nyx_anchor = 0x4e5958;\n"
+            "static int * volatile nyx_anchor_ptr = &nyx_anchor;\n"
             "int main(void) { if (!nyx_anchor_ptr || *nyx_anchor_ptr != 0x4e5958) return 3; "
-            "FILE *f=fopen(\\\"nyx-result.txt\\\",\\\"w\\\"); if(!f) return 2; "
-            "fputs(\\\"NYX_C_OK\\\",f); fclose(f); return 0; }\\n");
+            "FILE *f=fopen(\"nyx-result.txt\",\"w\"); if(!f) return 2; "
+            "fputs(\"NYX_C_OK\",f); fclose(f); return 0; }\n");
 
         wchar_t currentExecutable[MAX_PATH + 1]{};
         const DWORD currentLength = GetModuleFileNameW(nullptr, currentExecutable, MAX_PATH);
@@ -918,18 +918,18 @@ int RunPackagedRuntimes(const std::wstring& pythonExe,
             throw std::runtime_error("Could not stage the sandbox compiler-output wrapper");
         }
 
-        std::cout << "TCC_COMPILER_STAGE_BEGIN\\n";
+        std::cout << "TCC_COMPILER_STAGE_BEGIN\n";
         RequireSuccessfulRun(wrapper,
             { L"--capture", compilerLog, tccExe, L"-B", tccLibraryDirectory,
               L"-o", output, source },
             workspace, runtimePath, tccLibraryDirectory, appContainerSid,
             90000, compilerLog, "", true);
-        std::cout << "TCC_COMPILER_STAGE_PASS\\n";
+        std::cout << "TCC_COMPILER_STAGE_PASS\n";
         std::cout << DescribePeImage(output);
-        std::cout << "C_EXECUTABLE_STAGE_BEGIN\\n";
+        std::cout << "C_EXECUTABLE_STAGE_BEGIN\n";
         RequireSuccessfulRun(output, {}, workspace, runtimePath,
             tccLibraryDirectory, appContainerSid, 15000, markerFile, "NYX_C_OK");
-        std::cout << "C_EXECUTABLE_STAGE_PASS\\n";
+        std::cout << "C_EXECUTABLE_STAGE_PASS\n";
 
         DeleteAppContainerProfile(profileName.c_str());
         FreeSid(appContainerSid);
