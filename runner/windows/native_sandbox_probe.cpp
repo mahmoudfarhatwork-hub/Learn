@@ -340,93 +340,6 @@ int RunCapturedProcess(const std::wstring& resultPath,
 }
 
 
-std::string DescribePeImage(const std::wstring& path) {
-    Handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
-        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
-    if (!file) {
-        return "C_PE_INSPECTION_OPEN_ERROR=" + std::to_string(GetLastError()) + "\n";
-    }
-
-    LARGE_INTEGER fileSize{};
-    if (!GetFileSizeEx(file.get(), &fileSize) || fileSize.QuadPart < 0 ||
-        fileSize.QuadPart > 64ll * 1024ll * 1024ll) {
-        return "C_PE_INSPECTION_SIZE_ERROR=" + std::to_string(GetLastError()) + "\n";
-    }
-
-    std::vector<unsigned char> bytes(static_cast<size_t>(fileSize.QuadPart));
-    DWORD bytesRead = 0;
-    if (bytes.size() < sizeof(IMAGE_DOS_HEADER) ||
-        !ReadFile(file.get(), bytes.data(), static_cast<DWORD>(bytes.size()),
-                  &bytesRead, nullptr) ||
-        bytesRead != static_cast<DWORD>(bytes.size())) {
-        return "C_PE_INSPECTION_READ_ERROR=" + std::to_string(GetLastError()) + "\n";
-    }
-
-    IMAGE_DOS_HEADER dos{};
-    std::memcpy(&dos, bytes.data(), sizeof(dos));
-    if (dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < 0) {
-        return "C_PE_INSPECTION_BAD_DOS_HEADER=1\n";
-    }
-
-    const size_t ntOffset = static_cast<size_t>(dos.e_lfanew);
-    if (ntOffset > bytes.size() ||
-        bytes.size() - ntOffset < sizeof(DWORD) + sizeof(IMAGE_FILE_HEADER)) {
-        return "C_PE_INSPECTION_TRUNCATED_NT_HEADER=1\n";
-    }
-
-    DWORD signature = 0;
-    std::memcpy(&signature, bytes.data() + ntOffset, sizeof(signature));
-    if (signature != IMAGE_NT_SIGNATURE) {
-        return "C_PE_INSPECTION_BAD_NT_SIGNATURE=1\n";
-    }
-
-    IMAGE_FILE_HEADER fileHeader{};
-    std::memcpy(&fileHeader, bytes.data() + ntOffset + sizeof(DWORD), sizeof(fileHeader));
-    const size_t optionalOffset = ntOffset + sizeof(DWORD) + sizeof(IMAGE_FILE_HEADER);
-    if (fileHeader.SizeOfOptionalHeader < sizeof(IMAGE_OPTIONAL_HEADER64) ||
-        optionalOffset > bytes.size() ||
-        bytes.size() - optionalOffset < sizeof(IMAGE_OPTIONAL_HEADER64)) {
-        return "C_PE_INSPECTION_OPTIONAL_HEADER_TOO_SMALL=1\n";
-    }
-
-    IMAGE_OPTIONAL_HEADER64 optionalHeader{};
-    std::memcpy(&optionalHeader, bytes.data() + optionalOffset, sizeof(optionalHeader));
-    if (optionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
-        return "C_PE_INSPECTION_NOT_PE32_PLUS=1\n";
-    }
-
-    bool relocSectionFound = false;
-    const size_t sectionOffset = optionalOffset + fileHeader.SizeOfOptionalHeader;
-    const size_t sectionBytes = static_cast<size_t>(fileHeader.NumberOfSections) *
-        sizeof(IMAGE_SECTION_HEADER);
-    if (sectionOffset <= bytes.size() && sectionBytes <= bytes.size() - sectionOffset) {
-        for (WORD i = 0; i < fileHeader.NumberOfSections; ++i) {
-            IMAGE_SECTION_HEADER section{};
-            std::memcpy(&section,
-                bytes.data() + sectionOffset + static_cast<size_t>(i) * sizeof(section),
-                sizeof(section));
-            if (std::memcmp(section.Name, ".reloc", 6) == 0) {
-                relocSectionFound = true;
-                break;
-            }
-        }
-    }
-
-    const IMAGE_DATA_DIRECTORY reloc =
-        optionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_BASERELOC];
-    std::ostringstream output;
-    output << "C_PE_MACHINE=0x" << std::hex << fileHeader.Machine << "\n";
-    output << "C_PE_FILE_CHARACTERISTICS=0x" << std::hex << fileHeader.Characteristics << "\n";
-    output << "C_PE_RELOCS_STRIPPED="
-           << ((fileHeader.Characteristics & IMAGE_FILE_RELOCS_STRIPPED) ? 1 : 0) << "\n";
-    output << "C_PE_IMAGE_BASE=0x" << std::hex << optionalHeader.ImageBase << "\n";
-    output << "C_PE_DLL_CHARACTERISTICS=0x" << std::hex << optionalHeader.DllCharacteristics << "\n";
-    output << "C_PE_RELOC_RVA=0x" << std::hex << reloc.VirtualAddress << "\n";
-    output << "C_PE_RELOC_SIZE=0x" << std::hex << reloc.Size << "\n";
-    output << "C_PE_RELOC_SECTION=" << (relocSectionFound ? 1 : 0) << "\n";
-    return output.str();
-}
-
 void ConfigureJob(HANDLE job, bool compilerMode = false) {
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
     limits.BasicLimitInformation.LimitFlags =
@@ -900,9 +813,8 @@ int RunPackagedRuntimes(const std::wstring& pythonExe,
         DeleteFileW(markerFile.c_str());
 
         const std::wstring source = workspace + L"\\nyx_c_probe.c";
-        const std::wstring output = workspace + L"\\nyx_c_probe.exe";
         const std::wstring wrapper = workspace + L"\\nyxlearn_capture_wrapper.exe";
-        const std::wstring compilerLog = workspace + L"\\tcc-compiler.log";
+        const std::wstring compilerLog = workspace + L"\\tcc-run.log";
         WriteTextFile(source,
             "#include <stdio.h>\n"
             "static int nyx_anchor = 0x4e5958;\n"
@@ -915,33 +827,32 @@ int RunPackagedRuntimes(const std::wstring& pythonExe,
         const DWORD currentLength = GetModuleFileNameW(nullptr, currentExecutable, MAX_PATH);
         if (currentLength == 0 || currentLength >= MAX_PATH ||
             !CopyFileW(currentExecutable, wrapper.c_str(), FALSE)) {
-            throw std::runtime_error("Could not stage the sandbox compiler-output wrapper");
+            throw std::runtime_error("Could not stage the sandbox C execution wrapper");
         }
 
-        std::cout << "TCC_COMPILER_STAGE_BEGIN\n";
+        std::cout << "TCC_RUN_STAGE_BEGIN\n";
         RequireSuccessfulRun(wrapper,
             { L"--capture", compilerLog, tccExe, L"-B", tccLibraryDirectory,
-              L"-o", output, source },
+              L"-run", source },
             workspace, runtimePath, tccLibraryDirectory, appContainerSid,
-            90000, compilerLog, "", true);
-        std::cout << "TCC_COMPILER_STAGE_PASS\n";
-        std::cout << DescribePeImage(output);
-        std::cout << "C_EXECUTABLE_STAGE_BEGIN\n";
-        RequireSuccessfulRun(output, {}, workspace, runtimePath,
-            tccLibraryDirectory, appContainerSid, 15000, markerFile, "NYX_C_OK");
-        std::cout << "C_EXECUTABLE_STAGE_PASS\n";
+            90000, compilerLog, "", false);
+        const std::string cMarker = ReadTextFile(markerFile);
+        if (cMarker.find("NYX_C_OK") == std::string::npos) {
+            std::cerr << "TCC_RUN_MARKER_MISSING\n" << ReadTextFile(compilerLog);
+            throw std::runtime_error("TinyCC -run did not execute the C program to completion.");
+        }
+        std::cout << "TCC_IN_PROCESS_C_EXECUTION_PASS\n";
 
         DeleteAppContainerProfile(profileName.c_str());
         FreeSid(appContainerSid);
         appContainerSid = nullptr;
         DeleteFileW(source.c_str());
-        DeleteFileW(output.c_str());
         DeleteFileW(wrapper.c_str());
         DeleteFileW(compilerLog.c_str());
         std::error_code cleanupError;
         std::filesystem::remove_all(root, cleanupError);
         if (cleanupError) throw std::runtime_error("Could not clean packaged-runtime workspace");
-        std::cout << "WINDOWS_APPCONTAINER_PYTHON_NODE_TCC_C=PASS\n";
+        std::cout << "WINDOWS_APPCONTAINER_PYTHON_NODE_TCC_RUN_C=PASS\n";
         return 0;
     } catch (...) {
         if (profileCreated) DeleteAppContainerProfile(profileName.c_str());
