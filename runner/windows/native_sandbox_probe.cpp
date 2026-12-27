@@ -166,7 +166,9 @@ void GrantWorkspaceParentTraversal(const std::wstring& parent, PSID appContainer
 }
 
 std::vector<wchar_t> BuildRestrictedEnvironment(
-    const std::wstring& workspace, const std::wstring& runtimePath) {
+    const std::wstring& workspace,
+    const std::wstring& runtimePath,
+    const std::wstring& tccLibraryDirectory) {
     wchar_t windowsDirectory[MAX_PATH + 1]{};
     UINT windowsLength = GetWindowsDirectoryW(windowsDirectory, MAX_PATH);
     if (windowsLength == 0 || windowsLength >= MAX_PATH)
@@ -181,9 +183,7 @@ std::vector<wchar_t> BuildRestrictedEnvironment(
     const std::wstring appData = workspace + L"\\appdata";
     const std::wstring localAppData = workspace + L"\\localappdata";
     const std::wstring profile = workspace + L"\\profile";
-    const std::wstring zigLocal = workspace + L"\\zig-local";
-    const std::wstring zigGlobal = workspace + L"\\zig-global";
-    for (const auto& directory : { temp, appData, localAppData, profile, zigLocal, zigGlobal })
+    for (const auto& directory : { temp, appData, localAppData, profile })
         EnsureDirectory(directory);
 
     std::vector<std::pair<std::wstring, std::wstring>> variables = {
@@ -196,9 +196,9 @@ std::vector<wchar_t> BuildRestrictedEnvironment(
         { L"TMP", temp },
         { L"USERPROFILE", profile },
         { L"WINDIR", windowsDirectory },
-        { L"ZIG_GLOBAL_CACHE_DIR", zigGlobal },
-        { L"ZIG_LOCAL_CACHE_DIR", zigLocal },
     };
+    if (!tccLibraryDirectory.empty())
+        variables.emplace_back(L"TCCDIR", tccLibraryDirectory);
     std::sort(variables.begin(), variables.end(), [](const auto& left, const auto& right) {
         return _wcsicmp(left.first.c_str(), right.first.c_str()) < 0;
     });
@@ -271,98 +271,6 @@ int RunCapturedProcess(const std::wstring& resultPath,
     if (!logFile) {
         const DWORD error = GetLastError();
         throw std::runtime_error("Could not create compiler diagnostic log: " + std::to_string(error));
-    }
-
-    // Capture the exact Windows path forms visible to an AppContainer before
-    // asking Zig to resolve its own executable path.
-    auto wideToUtf8 = [](const std::wstring& value) -> std::string {
-        if (value.empty()) return {};
-        const int required = WideCharToMultiByte(CP_UTF8, 0, value.data(),
-            static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
-        if (required <= 0) return "<wide-to-utf8-failed>";
-        std::string converted(static_cast<size_t>(required), '\0');
-        const int written = WideCharToMultiByte(CP_UTF8, 0, value.data(),
-            static_cast<int>(value.size()), converted.data(), required, nullptr, nullptr);
-        if (written != required) return "<wide-to-utf8-failed>";
-        return converted;
-    };
-    std::string pathDiagnostics;
-    wchar_t wrapperImage[MAX_PATH * 4]{};
-    SetLastError(ERROR_SUCCESS);
-    const DWORD wrapperImageLength = GetModuleFileNameW(nullptr, wrapperImage,
-        static_cast<DWORD>(std::size(wrapperImage)));
-    pathDiagnostics += "WRAPPER_GETMODULEFILENAME_LENGTH=" +
-        std::to_string(wrapperImageLength) + " ERROR=" + std::to_string(GetLastError()) + "\\n";
-    if (wrapperImageLength > 0 && wrapperImageLength < std::size(wrapperImage)) {
-        pathDiagnostics += "WRAPPER_IMAGE_PATH=" +
-            wideToUtf8(std::wstring(wrapperImage, wrapperImageLength)) + "\\n";
-    }
-
-    HANDLE zigFileRaw = CreateFileW(executable.c_str(), GENERIC_READ,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    DWORD zigOpenError = zigFileRaw == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
-    pathDiagnostics += "ZIG_SELF_OPEN_ERROR=" + std::to_string(zigOpenError) + "\\n";
-    if (zigFileRaw != INVALID_HANDLE_VALUE) {
-        Handle zigFile(zigFileRaw);
-
-        wchar_t finalPath[MAX_PATH * 4]{};
-        SetLastError(ERROR_SUCCESS);
-        const DWORD finalPathLength = GetFinalPathNameByHandleW(zigFile.get(),
-            finalPath, static_cast<DWORD>(std::size(finalPath)),
-            FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-        const DWORD finalPathError = finalPathLength == 0 ? GetLastError() : ERROR_SUCCESS;
-        pathDiagnostics += "ZIG_FINAL_PATH_LENGTH=" + std::to_string(finalPathLength) +
-            " ERROR=" + std::to_string(finalPathError) + "\\n";
-        if (finalPathLength > 0 && finalPathLength < std::size(finalPath)) {
-            pathDiagnostics += "ZIG_FINAL_DOS_PATH=" +
-                wideToUtf8(std::wstring(finalPath, finalPathLength)) + "\\n";
-        }
-
-        using NtQueryObjectFn = LONG (NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
-        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-        auto ntQueryObject = ntdll ? reinterpret_cast<NtQueryObjectFn>(
-            GetProcAddress(ntdll, "NtQueryObject")) : nullptr;
-        pathDiagnostics += std::string("NTQUERYOBJECT_AVAILABLE=") +
-            (ntQueryObject ? "1\\n" : "0\\n");
-        if (ntQueryObject) {
-            struct NativeUnicodeString {
-                USHORT Length;
-                USHORT MaximumLength;
-                PWSTR Buffer;
-            };
-            struct NativeObjectNameInformation {
-                NativeUnicodeString Name;
-            };
-            std::vector<unsigned char> objectNameBuffer(32768);
-            ULONG requiredBytes = 0;
-            LONG status = ntQueryObject(zigFile.get(), 1, objectNameBuffer.data(),
-                static_cast<ULONG>(objectNameBuffer.size()), &requiredBytes);
-            pathDiagnostics += "NTQUERYOBJECT_STATUS=" + std::to_string(
-                static_cast<unsigned long>(status)) + " REQUIRED=" +
-                std::to_string(requiredBytes) + "\\n";
-            if (status >= 0) {
-                auto* nameInfo = reinterpret_cast<NativeObjectNameInformation*>(
-                    objectNameBuffer.data());
-                if (nameInfo->Name.Buffer && nameInfo->Name.Length > 0 &&
-                    (nameInfo->Name.Length % sizeof(wchar_t)) == 0 &&
-                    nameInfo->Name.Length <= objectNameBuffer.size()) {
-                    const size_t chars = nameInfo->Name.Length / sizeof(wchar_t);
-                    pathDiagnostics += "ZIG_NT_OBJECT_NAME=" +
-                        wideToUtf8(std::wstring(nameInfo->Name.Buffer, chars)) + "\\n";
-                } else {
-                    pathDiagnostics += "ZIG_NT_OBJECT_NAME=<invalid-unicode-string>\\n";
-                }
-            }
-        }
-    }
-
-    DWORD diagnosticBytes = 0;
-    if (!pathDiagnostics.empty() &&
-        (!WriteFile(logFile.get(), pathDiagnostics.data(),
-            static_cast<DWORD>(pathDiagnostics.size()), &diagnosticBytes, nullptr) ||
-         diagnosticBytes != static_cast<DWORD>(pathDiagnostics.size()))) {
-        throw std::runtime_error("Could not write AppContainer executable-path diagnostics");
     }
 
     HANDLE inputReadRaw = nullptr;
@@ -463,6 +371,7 @@ LaunchedProcess StartAppContainerProcess(
     const std::vector<std::wstring>& arguments,
     const std::wstring& workingDirectory,
     const std::wstring& runtimePath,
+    const std::wstring& tccLibraryDirectory,
     PSID appContainerSid,
     HANDLE job) {
     SIZE_T attributeBytes = 0;
@@ -496,7 +405,8 @@ LaunchedProcess StartAppContainerProcess(
     }
     std::vector<wchar_t> mutableCommand(commandLine.begin(), commandLine.end());
     mutableCommand.push_back(L'\0');
-    auto environment = BuildRestrictedEnvironment(workingDirectory, runtimePath);
+    auto environment = BuildRestrictedEnvironment(
+        workingDirectory, runtimePath, tccLibraryDirectory);
 
     PROCESS_INFORMATION processInfo{};
     const BOOL created = CreateProcessW(
@@ -710,6 +620,7 @@ void RequireSuccessfulRun(const std::wstring& executable,
     const std::vector<std::wstring>& arguments,
     const std::wstring& workspace,
     const std::wstring& runtimePath,
+    const std::wstring& tccLibraryDirectory,
     PSID appContainerSid,
     DWORD timeoutMs,
     const std::wstring& resultPath,
@@ -721,7 +632,7 @@ void RequireSuccessfulRun(const std::wstring& executable,
     LaunchedProcess process = [&]() -> LaunchedProcess {
         try {
             return StartAppContainerProcess(executable, arguments, workspace,
-                runtimePath, appContainerSid, job.get());
+                runtimePath, tccLibraryDirectory, appContainerSid, job.get());
         } catch (const std::exception& error) {
             if (!resultPath.empty()) {
                 const std::string diagnostic =
@@ -802,7 +713,7 @@ int RunPrimitiveSelfTest() {
         const std::wstring probeOutput = workspace + L"\\probe-output.txt";
         auto process = StartAppContainerProcess(
             executable, { L"--child-probe", sentinel, std::to_wstring(port), probeOutput },
-            workspace, runtimeDirectory, appContainerSid, job.get());
+            workspace, runtimeDirectory, L"", appContainerSid, job.get());
         auto result = WaitAndCollect(process, job.get(), 7000);
         result.output = ReadTextFile(probeOutput);
         if (result.timedOut || result.exitCode != 0 ||
@@ -854,14 +765,15 @@ int RunPrimitiveSelfTest() {
 }
 
 int RunPackagedRuntimes(const std::wstring& pythonExe,
-    const std::wstring& nodeExe, const std::wstring& zigExe) {
+    const std::wstring& nodeExe, const std::wstring& tccExe,
+    const std::wstring& tccLibraryDirectory) {
     const std::wstring root = MakeTempDirectory();
     const std::wstring workspace = root + L"\\workspace";
     EnsureDirectory(workspace);
 
     const std::wstring pythonDirectory = ParentDirectory(pythonExe);
     const std::wstring nodeDirectory = ParentDirectory(nodeExe);
-    const std::wstring zigDirectory = ParentDirectory(zigExe);
+    const std::wstring tccDirectory = ParentDirectory(tccExe);
     const std::wstring systemDirectory = [] {
         wchar_t path[MAX_PATH + 1]{};
         UINT length = GetSystemDirectoryW(path, MAX_PATH);
@@ -870,7 +782,7 @@ int RunPackagedRuntimes(const std::wstring& pythonExe,
     }();
 
     const std::wstring runtimePath = JoinPath(
-        JoinPath(JoinPath(pythonDirectory, nodeDirectory), zigDirectory), systemDirectory);
+        JoinPath(JoinPath(pythonDirectory, nodeDirectory), tccDirectory), systemDirectory);
     const std::wstring profileName = L"NyxLearnRuntimeProbe-" +
         std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
 
@@ -889,17 +801,19 @@ int RunPackagedRuntimes(const std::wstring& pythonExe,
         const std::wstring markerFile = workspace + L"\\nyx-result.txt";
         RequireSuccessfulRun(pythonExe, { L"-I", L"-B", L"-c",
             L"from pathlib import Path; Path('nyx-result.txt').write_text('NYX_PYTHON_OK', encoding='ascii')" },
-            workspace, runtimePath, appContainerSid, 20000, markerFile, "NYX_PYTHON_OK");
+            workspace, runtimePath, tccLibraryDirectory, appContainerSid,
+            20000, markerFile, "NYX_PYTHON_OK");
         DeleteFileW(markerFile.c_str());
         RequireSuccessfulRun(nodeExe, { L"-e",
             L"require('fs').writeFileSync('nyx-result.txt','NYX_NODE_OK')" },
-            workspace, runtimePath, appContainerSid, 20000, markerFile, "NYX_NODE_OK");
+            workspace, runtimePath, tccLibraryDirectory, appContainerSid,
+            20000, markerFile, "NYX_NODE_OK");
         DeleteFileW(markerFile.c_str());
 
         const std::wstring source = workspace + L"\\nyx_c_probe.c";
         const std::wstring output = workspace + L"\\nyx_c_probe.exe";
         const std::wstring wrapper = workspace + L"\\nyxlearn_capture_wrapper.exe";
-        const std::wstring compilerLog = workspace + L"\\zig-compiler.log";
+        const std::wstring compilerLog = workspace + L"\\tcc-compiler.log";
         WriteTextFile(source, "#include <stdio.h>\nint main(void) { FILE *f=fopen(\"nyx-result.txt\",\"w\"); if(!f) return 2; fputs(\"NYX_C_OK\",f); fclose(f); return 0; }\n");
 
         wchar_t currentExecutable[MAX_PATH + 1]{};
@@ -910,11 +824,11 @@ int RunPackagedRuntimes(const std::wstring& pythonExe,
         }
 
         RequireSuccessfulRun(wrapper,
-            { L"--capture", compilerLog, zigExe, L"cc", L"-target",
-              L"x86_64-windows-gnu", L"-O1", L"-o", output, source },
-            workspace, runtimePath, appContainerSid, 90000, compilerLog, "", true);
-        RequireSuccessfulRun(output, {}, workspace, runtimePath, appContainerSid,
-            15000, markerFile, "NYX_C_OK");
+            { L"--capture", compilerLog, tccExe, L"-o", output, source },
+            workspace, runtimePath, tccLibraryDirectory, appContainerSid,
+            90000, compilerLog, "", true);
+        RequireSuccessfulRun(output, {}, workspace, runtimePath,
+            tccLibraryDirectory, appContainerSid, 15000, markerFile, "NYX_C_OK");
 
         DeleteAppContainerProfile(profileName.c_str());
         FreeSid(appContainerSid);
@@ -926,7 +840,7 @@ int RunPackagedRuntimes(const std::wstring& pythonExe,
         std::error_code cleanupError;
         std::filesystem::remove_all(root, cleanupError);
         if (cleanupError) throw std::runtime_error("Could not clean packaged-runtime workspace");
-        std::cout << "WINDOWS_APPCONTAINER_PYTHON_NODE_C=PASS\n";
+        std::cout << "WINDOWS_APPCONTAINER_PYTHON_NODE_TCC_C=PASS\n";
         return 0;
     } catch (...) {
         if (profileCreated) DeleteAppContainerProfile(profileName.c_str());
@@ -965,8 +879,8 @@ int wmain(int argc, wchar_t** argv) {
             PrepareRuntimeRoot(argv[2]);
             return 0;
         }
-        if (argc == 5 && std::wstring(argv[1]) == L"--runtime-test")
-            return RunPackagedRuntimes(argv[2], argv[3], argv[4]);
+        if (argc == 6 && std::wstring(argv[1]) == L"--runtime-test")
+            return RunPackagedRuntimes(argv[2], argv[3], argv[4], argv[5]);
         std::wcerr << L"Usage: nyxlearn_sandbox_probe.exe --self-test | --prepare-runtime-root PATH | --runtime-test PYTHON NODE ZIG\n";
         return 64;
     } catch (const std::exception& error) {
