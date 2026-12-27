@@ -351,6 +351,24 @@ int RunUserProcess(const std::wstring& stdoutPath,
     const std::wstring& executable,
     const std::vector<std::wstring>& arguments,
     DWORD timeoutMs) {
+    HANDLE currentToken = nullptr;
+    DWORD appContainerValue = 0;
+    DWORD tokenBytes = 0;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &currentToken)) {
+        const DWORD error = GetLastError();
+        WriteTextFile(statusPath, "SPAWN_ERROR=" + std::to_string(error) + "\n");
+        return 1;
+    }
+    const BOOL tokenRead = GetTokenInformation(currentToken, TokenIsAppContainer,
+        &appContainerValue, sizeof(appContainerValue), &tokenBytes);
+    const DWORD tokenError = tokenRead ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(currentToken);
+    if (!tokenRead || appContainerValue == 0) {
+        WriteTextFile(statusPath, "SPAWN_ERROR=" +
+            std::to_string(tokenRead ? ERROR_ACCESS_DENIED : tokenError) + "\n");
+        return 1;
+    }
+
     SECURITY_ATTRIBUTES inheritable{};
     inheritable.nLength = sizeof(inheritable);
     inheritable.bInheritHandle = TRUE;
