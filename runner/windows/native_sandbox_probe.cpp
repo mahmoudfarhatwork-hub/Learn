@@ -398,6 +398,13 @@ int ChildProbe(const wchar_t* sentinelPath, unsigned short port) {
     const DWORD fileError = fileBlocked ? GetLastError() : ERROR_SUCCESS;
     if (!fileBlocked) CloseHandle(file);
 
+    wchar_t privateEnvironmentValue[128]{};
+    SetLastError(ERROR_SUCCESS);
+    const DWORD privateEnvironmentLength =
+        GetEnvironmentVariableW(L"NYX_PRIVATE_PARENT_SECRET", privateEnvironmentValue, 128);
+    const bool environmentIsolated =
+        privateEnvironmentLength == 0 && GetLastError() == ERROR_ENVVAR_NOT_FOUND;
+
     WSADATA winsock{};
     bool networkBlocked = false;
     int networkError = 0;
@@ -422,12 +429,14 @@ int ChildProbe(const wchar_t* sentinelPath, unsigned short port) {
         std::string("APPCONTAINER=") + (isAppContainer ? "1\n" : "0\n") +
         "FILE_BLOCKED=" + (fileBlocked ? "1\n" : "0\n") +
         "FILE_ERROR=" + std::to_string(fileError) + "\n" +
+        "ENVIRONMENT_ISOLATED=" + (environmentIsolated ? "1\n" : "0\n") +
         "LOOPBACK_BLOCKED=" + (networkBlocked ? "1\n" : "0\n") +
         "NETWORK_ERROR=" + std::to_string(networkError) + "\n";
     DWORD written = 0;
     WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), result.data(),
               static_cast<DWORD>(result.size()), &written, nullptr);
-    return (isAppContainer && fileBlocked && fileError == ERROR_ACCESS_DENIED && networkBlocked) ? 0 : 2;
+    return (isAppContainer && fileBlocked && fileError == ERROR_ACCESS_DENIED &&
+        environmentIsolated && networkBlocked) ? 0 : 2;
 }
 
 std::wstring ParentDirectory(const std::wstring& executable) {
@@ -505,6 +514,8 @@ int RunPrimitiveSelfTest() {
 
         unsigned short port = 0;
         listener = StartLoopbackListener(port);
+        if (!SetEnvironmentVariableW(L"NYX_PRIVATE_PARENT_SECRET", L"must-not-cross-boundary"))
+            throw std::runtime_error("Could not set parent environment sentinel");
 
         Handle job(CreateJobObjectW(nullptr, nullptr));
         if (!job) throw std::runtime_error("CreateJobObject failed");
@@ -518,11 +529,13 @@ int RunPrimitiveSelfTest() {
             result.output.find("APPCONTAINER=1") == std::string::npos ||
             result.output.find("FILE_BLOCKED=1") == std::string::npos ||
             result.output.find("FILE_ERROR=5\n") == std::string::npos ||
+            result.output.find("ENVIRONMENT_ISOLATED=1") == std::string::npos ||
             result.output.find("LOOPBACK_BLOCKED=1") == std::string::npos) {
             std::cerr << result.output;
             throw std::runtime_error("AppContainer filesystem/network restrictions were not proven");
         }
         std::cout << result.output;
+        SetEnvironmentVariableW(L"NYX_PRIVATE_PARENT_SECRET", nullptr);
 
         Handle killJob(CreateJobObjectW(nullptr, nullptr));
         if (!killJob) throw std::runtime_error("CreateJobObject for kill test failed");
