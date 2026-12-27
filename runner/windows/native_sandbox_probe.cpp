@@ -311,7 +311,9 @@ int ChildProbe(const wchar_t* sentinelPath, unsigned short port) {
     const std::string result =
         std::string("APPCONTAINER=") + (isAppContainer ? "1\n" : "0\n") +
         "FILE_BLOCKED=" + (fileBlocked ? "1\n" : "0\n") +
-        "LOOPBACK_BLOCKED=" + (networkBlocked ? "1\n" : "0\n");
+        "FILE_ERROR=" + std::to_string(fileError) + "\n" +
+        "LOOPBACK_BLOCKED=" + (networkBlocked ? "1\n" : "0\n") +
+        "NETWORK_ERROR=" + std::to_string(networkError) + "\n";
     DWORD written = 0;
     WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), result.data(),
               static_cast<DWORD>(result.size()), &written, nullptr);
@@ -380,7 +382,7 @@ int RunSelfTest() {
             throw std::runtime_error("GetExitCodeProcess failed");
         if (exitCode != 0 || output.find("APPCONTAINER=1") == std::string::npos ||
             output.find("FILE_BLOCKED=1") == std::string::npos ||
-            output.find("FILE_ERROR=5\\n") == std::string::npos ||
+            output.find("FILE_ERROR=5\n") == std::string::npos ||
             output.find("LOOPBACK_BLOCKED=1") == std::string::npos) {
             std::cerr << output;
             throw std::runtime_error("AppContainer filesystem/network restrictions were not proven");
